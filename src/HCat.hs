@@ -196,9 +196,9 @@ createHelp termSize currentTime stack =
           , text = paginate termSize fInfo rawText }
         rawText = Text.pack $
             reverseVideo
-            ++ "=== HCat Help ===\n"
+            ++ "=== HCat Help ==="
             ++ resetVideo
-            ++ "\nusage: hcat <filepath>\n\n"
+            ++ "\n\nusage: hcat <filepath>\n\n"
             ++ "Commands:\n"
             ++ "h - show this help\n"
             ++ "<space> - next page\n"
@@ -228,14 +228,12 @@ showPages stack
                 currentTime <- Clock.getCurrentTime
                 showPages $ createHelp screenDims currentTime stack
             Previous -> if isFirstPage
-                        then (
-                            do
+                        then (do
                                 beep
                                 showPages stack)
                         else showPages (decPage stack)
             Continue -> if isLastPage
-                        then (
-                            do
+                        then (do
                                 beep
                                 showPages stack)
                         else (showPages (incPage stack))
