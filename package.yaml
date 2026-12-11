@@ -20,6 +20,9 @@ description:         hcat shows a text file one screen at a time, wraps long lin
 dependencies:
 - base >= 4.7 && < 5
 
+ghc-options:
+- -Wall
+
 library:
   source-dirs: src
   dependencies:

@@ -11,8 +11,9 @@ stack build                              # build library and executable
 stack run -- <filepath>                  # run the pager on a file
 stack test                               # run the hspec suite
 stack test --ta '--match wordWrap'       # run only the specs whose description matches
-stack build --ghc-options=-Wall          # build with all warnings (not enabled by default)
 ```
+
+`-Wall` is enabled for all components in `package.yaml`, and the code currently builds without warnings; keep it that way.
 
 The pager needs a real terminal (it reads keys from stdin and sizes pages with `tput`). To exercise it non-interactively, run it under `script -q /dev/null ...` with keys piped in, and guard the run with a timeout.
 
