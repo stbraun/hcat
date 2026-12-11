@@ -3,6 +3,7 @@ module Specs (
         )
     where
 
+import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import qualified Data.Time.Clock as Clock
 import Data.Time.Calendar.OrdinalDate as OD
@@ -44,6 +45,13 @@ specHCat = do
         it "shall show the status line on the page of an empty text." $
             (head $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=120} fInfo Text.empty)
                 `shouldSatisfy` (contains "page: 1 of 1")
+    describe "decodeText" $ do
+        it "shall decode valid UTF-8." $
+            decodeText (BS.pack [0x63, 0x61, 0x66, 0xC3, 0xA9])
+                `shouldBe` Text.pack "caf\233"
+        it "shall replace invalid UTF-8 bytes instead of failing." $
+            decodeText (BS.pack [0x63, 0x61, 0x66, 0xE9])
+                `shouldBe` Text.pack "caf\65533"
     describe "groupsOf" $ do
         it "shall split a list into groups of the given size." $
             groupsOf 2 [1, 2, 3, 4, 5 :: Int] `shouldBe` [[1, 2], [3, 4], [5]]

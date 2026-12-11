@@ -52,6 +52,7 @@ tests:
     - -with-rtsopts=-N
     dependencies:
     - hcat
+    - bytestring
     - hspec
     - text
     - time

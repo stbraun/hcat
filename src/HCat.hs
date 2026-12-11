@@ -19,6 +19,8 @@ import qualified System.Environment as Env
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Control.Exception as Exception
 import qualified Data.Time as Time
 import qualified Data.Time.Clock as Clock
@@ -118,12 +120,20 @@ dropFile stack
 runHCat :: IO ()
 runHCat = do
     targetFilePath <- eitherToErr =<< handleArgs
-    contents <- TextIO.hGetContents =<< openFile targetFilePath ReadMode
+    contents <- decodeText <$> BS.readFile targetFilePath
     termSize <- getTerminalSize
     hSetBuffering stdout NoBuffering
     finfo <- fileInfo targetFilePath
     let pages = paginate termSize finfo contents
     withRawInput $ showPages (FileStack [File 0 pages])
+
+
+-- |
+-- Decode the contents of a file as UTF-8.
+-- Invalid byte sequences are replaced by U+FFFD instead of raising an error,
+-- so files in other encodings can still be viewed.
+decodeText :: BS.ByteString -> Text.Text
+decodeText = TextEncoding.decodeUtf8With TextEncodingError.lenientDecode
 
 
 -- |
@@ -163,7 +173,8 @@ handleArgs =
 
 -- |
 -- The commands supported by the pager.
-data ContinueCancel = Help | Previous | Continue | Cancel deriving (Eq, Show)
+-- Cancel closes the current file, Quit ends the pager.
+data ContinueCancel = Help | Previous | Continue | Cancel | Quit deriving (Eq, Show)
 
 
 -- | Clear terminal.
@@ -185,17 +196,23 @@ resetVideo = "\^[[0m"
 
 -- |
 -- Get keys and map to commands.
-getContinue :: IO ContinueCancel
 -- Expects stdin to be unbuffered and without echo, see 'withRawInput'.
+-- At the end of the input the pager quits.
+getContinue :: IO ContinueCancel
 getContinue = do
-    c <- hGetChar stdin
-    case c of
-        'h' -> return Help
-        ' ' -> return Continue
-        'n' -> return Continue
-        'p' -> return Previous
-        'q' -> return Cancel
-        _   -> getContinue
+    eof <- hIsEOF stdin
+    if eof then return Quit else readCommand
+    where
+      readCommand = do
+        c <- hGetChar stdin
+        case c of
+          'h' -> return Help
+          ' ' -> return Continue
+          'n' -> return Continue
+          'p' -> return Previous
+          'q' -> return Cancel
+          '\EOT' -> return Quit  -- Ctrl-D; arrives as a plain character in unbuffered mode
+          _   -> getContinue
 
 
 -- |
@@ -218,6 +235,7 @@ createHelp termSize currentTime stack =
             ++ "n - next page\n"
             ++ "p - previous page\n"
             ++ "q - quit current file\n"
+            ++ "Ctrl-D - quit hcat\n"
         fInfo = FileInfo {
             filePath = "Help"
           , fileSize = Text.length rawText
@@ -251,6 +269,7 @@ showPages stack
                                 showPages stack)
                         else (showPages (incPage stack))
             Cancel  -> showPages (dropFile stack)
+            Quit    -> return ()
         where
             beep :: IO ()
             beep = putStr "\a"
@@ -372,7 +391,7 @@ fileInfo :: FilePath -> IO  FileInfo
 fileInfo filePath = do
     perms <- Directory.getPermissions filePath
     mtime <- Directory.getModificationTime filePath
-    size <- Text.length <$> TextIO.readFile filePath
+    size <- fromIntegral <$> Directory.getFileSize filePath
     return FileInfo {
         filePath = filePath,
         fileSize = size,
