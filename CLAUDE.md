@@ -7,11 +7,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 The project builds with Stack (snapshot `lts-24.71`, GHC 9.10.3).
 
 ```sh
-stack build                              # build library and executable
+make build                               # stack build: library and executable
+make test                                # stack test: the hspec suite
+make install                             # stack install into ~/.local/bin (BINDIR=... to change)
 stack run -- <filepath>                  # run the pager on a file
-stack test                               # run the hspec suite
 stack test --ta '--match wordWrap'       # run only the specs whose description matches
 ```
+
+The version lives only in `package.yaml` (PVP, four parts); `--version` reads it via `Paths_hcat`. Change it only with `make bump` (`PART=major|minor|patch` or `VERSION=1.2.3.4`).
 
 `-Wall` is enabled for all components in `package.yaml`, and the code currently builds without warnings; keep it that way.
 

@@ -13,10 +13,19 @@ name, permissions, size, modification time and current page.
 ## Build and install
 
 ```sh
-stack build              # build
-stack install            # copy the hcat binary to ~/.local/bin
-stack test               # run the test suite
+make build               # build
+make test                # run the test suite
+make install             # build and copy the hcat binary to ~/.local/bin
+make help                # list all targets
 ```
+
+Without `make`, `stack build`, `stack test` and `stack install` do the same.
+`make install BINDIR=/some/dir` installs elsewhere.
+
+The version is set in `package.yaml`, and `hcat --version` shows it. `make bump`
+raises the patch number (0.1.0.0 → 0.1.0.1); `make bump PART=minor` (→ 0.1.1.0),
+`PART=major` (→ 0.2.0.0) or `VERSION=1.2.3.4` choose the new version. Versions
+follow the Haskell PVP, where the first two numbers form the major version.
 
 ## Usage
 
