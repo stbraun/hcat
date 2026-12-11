@@ -21,24 +21,24 @@ specHCat = do
     describe "paginate" $ do
         -- Consider 2 lines for status line.
         let
-            text = Text.pack "line1\nline2\nline3\nline4\nline5\nline6\nline7"
+            sampleText = Text.pack "line1\nline2\nline3\nline4\nline5\nline6\nline7"
         it "shall create 4 pages for a page length of 2 (screenRows-2)" $
-            (length $ paginate ScreenDimensions {screenRows=(2+2), screenColumns=40} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=(2+2), screenColumns=40} fInfo sampleText)
                 `shouldBe` 4
         it "shall create 1 page for a page length of 7." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo sampleText)
                 `shouldBe` 1
         it "shall create 1 page for a page length of 7 and 5 columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=5} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=5} fInfo sampleText)
                 `shouldBe` 1
         it "shall create 2 pages for a page length of 7 and 4 columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=4} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=4} fInfo sampleText)
                 `shouldBe` 2
         it "shall terminate and put one line per page if the terminal has 2 rows or less." $
-            (length $ paginate ScreenDimensions {screenRows=2, screenColumns=40} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=2, screenColumns=40} fInfo sampleText)
                 `shouldBe` 7
         it "shall terminate if the terminal has no columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=0} fInfo text)
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=0} fInfo sampleText)
                 `shouldBe` 5
         it "shall create 1 page for an empty text." $
             (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo Text.empty)
@@ -149,7 +149,7 @@ stack page = FileStack (
 -- |
 -- Checks whether string is contained in text.
 contains :: String -> Text.Text -> Bool
-contains subString text = Text.isInfixOf (Text.pack subString) text
+contains subString haystack = Text.isInfixOf (Text.pack subString) haystack
 
 
 -- |

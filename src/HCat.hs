@@ -24,10 +24,8 @@ import qualified Data.Text.IO as TextIO
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Control.Exception as Exception
-import qualified Data.Time as Time
 import qualified Data.Time.Clock as Clock
 import qualified Data.Time.Format as TimeFormat
-import qualified Data.Time.Clock.POSIX as PosixClock
 import qualified System.Directory as Directory
 import qualified Text.Printf as Printf
 
@@ -377,11 +375,11 @@ getTerminalSize =
     where
         tputScreenDimensions :: IO ScreenDimensions
         tputScreenDimensions = do
-            lines <- Process.readProcess "tput" ["lines"] ""
-            cols  <- Process.readProcess "tput" ["cols"] ""
-            let lines' = read $ init lines
-                cols'  = read $ init cols
-            return $ ScreenDimensions lines' cols'
+            rowsOutput <- Process.readProcess "tput" ["lines"] ""
+            colsOutput <- Process.readProcess "tput" ["cols"] ""
+            let rows = read $ init rowsOutput
+                cols = read $ init colsOutput
+            return $ ScreenDimensions rows cols
 
 
 -- |
@@ -452,10 +450,7 @@ formatFileInfo FileInfo{..} maxWidth totalPages currentPage =
     in invertText (truncateStatus statusLine)
     where
         invertText inputStr =
-            let
-                reverseVideo = "\^[[7m"
-                resetVideo = "\^[[0m"
-            in reverseVideo <> inputStr <> resetVideo
+            Text.pack reverseVideo <> inputStr <> Text.pack resetVideo
         truncateStatus statusLine
           | maxWidth <= 3 = ""
           | Text.length statusLine > maxWidth =
