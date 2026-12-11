@@ -17,6 +17,7 @@ import qualified System.Process as Process
 import qualified System.IO.Error as IOError
 import qualified System.Environment as Env
 import qualified Data.ByteString as BS
+import qualified Data.Char as Char
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Text as Text
@@ -74,7 +75,7 @@ repaginate newDims f =
         newPages = paginate newDims finfo contents
         sourceLines = Text.lines contents
         -- number of screen rows each source line takes after wrapping
-        rowCounts dims = map (length . wordWrap (screenColumns dims)) sourceLines
+        rowCounts dims = map (length . wrapLine (screenColumns dims)) sourceLines
         oldTopRow = currentPage f * pageRows oldDims
         -- source line containing the old top row: count the lines ending at or before it
         topLine = length $ takeWhile (<= oldTopRow) $ scanl1 (+) (rowCounts oldDims)
@@ -405,17 +406,97 @@ groupsOf n elems =
 
 
 -- |
--- Wrap a line between words if possible.
+-- Number of terminal columns a character takes:
+-- 0 for combining marks, format and control characters,
+-- 2 for East Asian wide and fullwidth characters and most emoji, 1 otherwise.
+-- This is an approximation of wcwidth; terminals may differ for some emoji.
+charWidth :: Char -> Int
+charWidth c
+    | Char.generalCategory c `elem` zeroWidthCategories = 0
+    | any (\(lo, hi) -> code >= lo && code <= hi) wideRanges = 2
+    | otherwise = 1
+    where
+        code = Char.ord c
+        zeroWidthCategories =
+            [Char.NonSpacingMark, Char.EnclosingMark, Char.Format, Char.Control]
+        wideRanges =
+            [ (0x1100, 0x115F)    -- Hangul Jamo initial consonants
+            , (0x2329, 0x232A)    -- angle brackets
+            , (0x2E80, 0x303E)    -- CJK radicals, Kangxi, CJK symbols and punctuation
+            , (0x3041, 0x33FF)    -- Hiragana, Katakana, Bopomofo, CJK compatibility
+            , (0x3400, 0x4DBF)    -- CJK unified ideographs extension A
+            , (0x4E00, 0x9FFF)    -- CJK unified ideographs
+            , (0xA000, 0xA4CF)    -- Yi
+            , (0xAC00, 0xD7A3)    -- Hangul syllables
+            , (0xF900, 0xFAFF)    -- CJK compatibility ideographs
+            , (0xFE30, 0xFE4F)    -- CJK compatibility forms
+            , (0xFF00, 0xFF60)    -- fullwidth forms
+            , (0xFFE0, 0xFFE6)    -- fullwidth signs
+            , (0x1F300, 0x1F64F)  -- pictographs and emoticons
+            , (0x1F680, 0x1F6FF)  -- transport and map symbols
+            , (0x1F900, 0x1F9FF)  -- supplemental symbols and pictographs
+            , (0x20000, 0x2FFFD)  -- CJK unified ideographs extensions B and later
+            , (0x30000, 0x3FFFD)  -- CJK unified ideographs extension G and later
+            ]
+
+
+-- |
+-- Number of terminal columns a text takes, see 'charWidth'.
+textWidth :: Text.Text -> Int
+textWidth = sum . map charWidth . Text.unpack
+
+
+-- |
+-- Split a text after the longest prefix that fits into the given number of columns.
+splitAtWidth :: Int -> Text.Text -> (Text.Text, Text.Text)
+splitAtWidth columns line = Text.splitAt fitting line
+    where
+        fitting = length $ takeWhile (<= columns) $ scanl1 (+) $ map charWidth $ Text.unpack line
+
+
+-- |
+-- Number of columns between tab stops.
+tabWidth :: Int
+tabWidth = 8
+
+
+-- |
+-- Replace tabs by spaces up to the next tab stop.
+expandTabs :: Text.Text -> Text.Text
+expandTabs line
+    | Text.any (== '\t') line = Text.pack $ go 0 (Text.unpack line)
+    | otherwise = line
+    where
+        go _ [] = []
+        go column ('\t' : rest) =
+            let spaces = tabWidth - column `mod` tabWidth
+            in replicate spaces ' ' ++ go (column + spaces) rest
+        go column (c : rest) = c : go (column + charWidth c) rest
+
+
+-- |
+-- Turn a source line into the screen rows it takes: expand tabs, then wrap.
+-- Pagination and 'repaginate' must both use this, so their row counts agree.
+wrapLine :: Int -> Text.Text -> [Text.Text]
+wrapLine columns = wordWrap columns . expandTabs
+
+
+-- |
+-- Wrap a line between words if possible, measuring in terminal columns (see 'charWidth').
 -- A line length below 1 is treated as 1, otherwise the recursion would never terminate.
+-- A character wider than the line still gets a row of its own.
 wordWrap :: Int -> Text.Text -> [Text.Text]
 wordWrap lineLength lineText
     | lineLength < 1 = wordWrap 1 lineText
-    | Text.length lineText <= lineLength = [lineText]
+    | textWidth lineText <= lineLength = [lineText]
     | otherwise =
         let
-          (candidate, nextLines) = Text.splitAt lineLength lineText
+          (candidate, nextLines) = case splitAtWidth lineLength lineText of
+              (prefix, rest) | Text.null prefix -> Text.splitAt 1 rest
+              split -> split
           (firstLine, overflow) = softWrap candidate (Text.length candidate - 1)
-        in firstLine : wordWrap lineLength (overflow <> nextLines)
+          remaining = overflow <> nextLines
+        in firstLine : if Text.null remaining then [] else wordWrap lineLength remaining
     where
       softWrap hardwrappedText textIndex
         | textIndex <= 0 = (hardwrappedText, Text.empty)
@@ -447,7 +528,7 @@ paginate :: ScreenDimensions -> FileInfo -> Text.Text -> [Text.Text]
 paginate (ScreenDimensions rows cols) finfo text =
     let
         rows' = pageRows (ScreenDimensions rows cols)
-        wrappedLines = concatMap (wordWrap cols) (Text.lines text)
+        wrappedLines = concatMap (wrapLine cols) (Text.lines text)
         -- an empty text still gets one (empty) page, so there is always a page to show
         pageGroups = case groupsOf rows' wrappedLines of
             []     -> [[]]
@@ -556,7 +637,7 @@ formatFileInfo FileInfo{..} maxWidth totalPages currentPage =
             Text.pack reverseVideo <> inputStr <> Text.pack resetVideo
         truncateStatus statusLine
           | maxWidth <= 3 = ""
-          | Text.length statusLine > maxWidth =
-                Text.take (maxWidth - 3) statusLine <> "..."
+          | textWidth statusLine > maxWidth =
+                fst (splitAtWidth (maxWidth - 3) statusLine) <> "..."
           | otherwise = statusLine
 

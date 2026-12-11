@@ -11,3 +11,4 @@
 - Terminal echo is restored when hcat exits, also after Ctrl-C.
 - hcat quits at the end of its input and on Ctrl-D.
 - hcat redraws when the terminal is resized and keeps the top line of the current page in view.
+- Lines are wrapped by display width: tabs expand to 8-column stops, CJK characters and most emoji take two columns, combining marks none.

@@ -40,7 +40,7 @@ Navigation state is a `FileStack`, a `NonEmpty File`, where each `File` holds it
 
 Invariants that the code and tests rely on: `paginate` always returns at least one page (empty input gives one empty page), and `groupsOf` / `wordWrap` treat sizes below 1 as 1 so tiny terminals cannot cause infinite loops.
 
-Widths are measured with `Text.length`, so tabs and wide characters wrap incorrectly. The `>>>` examples in Haddock comments are not run (no doctest setup) and contain machine-specific output.
+Widths are display columns, not characters: `charWidth` (a built-in approximation of wcwidth: 0 for combining/format/control, 2 for CJK and most emoji) is used for wrapping and for truncating the status line. Source lines go through `wrapLine` (tab expansion to 8-column stops, then `wordWrap`); `paginate` and `repaginate` must both use it so their row counts agree. The `>>>` examples in Haddock comments are not run (no doctest setup) and contain machine-specific output.
 
 ## Git workflow
 

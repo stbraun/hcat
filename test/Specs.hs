@@ -70,6 +70,11 @@ specHCat = do
         it "shall insert the page and number of pages." $
             (Text.take 7 $ Text.takeEnd (7 + 4) $ formatFileInfo fInfo 120 23 1)
                 `shouldBe` (Text.pack "1 of 23")
+        it "shall truncate a statusline with wide characters to the screen width." $
+            -- strip the reverse video and reset sequences (4 characters each)
+            (textWidth $ Text.drop 4 $ Text.dropEnd 4 $
+                formatFileInfo fInfo {filePath = replicate 30 '\x65E5'} 40 1 1)
+                `shouldSatisfy` (<= 40)
         it "shall contain the file path." $
             (formatFileInfo fInfo 120 23 1) `shouldSatisfy`
                 (contains $ filePath fInfo)
@@ -120,6 +125,35 @@ specHCat = do
     describe "getPageNumber" $ do
         it "shall return the current page of the top-level record." $
             (getPageNumber (stack 21)) `shouldBe` 21
+    describe "charWidth" $ do
+        it "shall give 1 column for ASCII letters." $
+            charWidth 'a' `shouldBe` 1
+        it "shall give 2 columns for CJK ideographs." $
+            charWidth '\x65E5' `shouldBe` 2
+        it "shall give 2 columns for emoji." $
+            charWidth '\x1F600' `shouldBe` 2
+        it "shall give 0 columns for combining marks." $
+            charWidth '\x0301' `shouldBe` 0
+    describe "expandTabs" $ do
+        it "shall expand a tab up to the next tab stop." $
+            expandTabs (Text.pack "a\tb") `shouldBe` Text.pack ("a" ++ replicate 7 ' ' ++ "b")
+        it "shall expand a tab at a tab stop to 8 spaces." $
+            expandTabs (Text.pack "\tb") `shouldBe` Text.pack (replicate 8 ' ' ++ "b")
+        it "shall count wide characters when finding the next tab stop." $
+            expandTabs (Text.pack "\x65E5\tb") `shouldBe` Text.pack ("\x65E5" ++ replicate 6 ' ' ++ "b")
+    describe "wordWrap with wide characters" $ do
+        it "shall wrap by columns, not by characters." $
+            wordWrap 4 (Text.pack "\x65E5\x672C\x8A9E") `shouldBe` map Text.pack ["\x65E5\x672C", "\x8A9E"]
+        it "shall put a character wider than the line on a row of its own." $
+            wordWrap 1 (Text.pack "\x65E5\x672C") `shouldBe` map Text.pack ["\x65E5", "\x672C"]
+        it "shall keep combining marks with their base character." $
+            wordWrap 1 (Text.pack "e\x0301") `shouldBe` [Text.pack "e\x0301"]
+    describe "paginate with tabs" $ do
+        it "shall count tabs as spaces up to the next tab stop when wrapping." $
+            -- "\tline" takes 12 columns, so each line wraps into 2 rows on a 10 column screen.
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=10} fInfo
+                (Text.unlines (replicate 7 (Text.pack "\tline"))))
+                `shouldBe` 2
     describe "repaginate" $ do
         -- 30 rows give 28 text rows per page, 10 rows give 8.
         let onPage n f = f { currentPage = n }
