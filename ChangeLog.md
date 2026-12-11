@@ -1,3 +1,12 @@
-# Changelog for parsenotes
+# Changelog for hcat
 
 ## Unreleased changes
+
+- Build with GHC 9.10.3 on the `lts-24.71` snapshot; dependencies are declared
+  in `package.yaml` instead of passed as `-package` flags.
+- hcat no longer hangs on very small terminals (2 rows or fewer, or 0 columns).
+- Empty files are shown as one empty page instead of crashing.
+- Files that are not valid UTF-8 no longer crash hcat; invalid bytes are shown as `�`.
+- The status line shows the file size in bytes.
+- Terminal echo is restored when hcat exits, also after Ctrl-C.
+- hcat quits at the end of its input and on Ctrl-D.
