@@ -17,6 +17,8 @@ import qualified System.Process as Process
 import qualified System.IO.Error as IOError
 import qualified System.Environment as Env
 import qualified Data.ByteString as BS
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import qualified Data.Text.Encoding as TextEncoding
@@ -38,14 +40,35 @@ data File = File {
 } deriving Show
 
 
-data FileStack = FileStack [File]
+-- |
+-- A stack of files; the top-level file is the one shown.
+-- The stack is never empty: dropping the last file yields Nothing.
+newtype FileStack = FileStack (NonEmpty File)
     deriving Show
 
 
 -- |
 -- Get the stack without constructor.
-getFileStack :: FileStack -> [File]
+getFileStack :: FileStack -> NonEmpty File
 getFileStack (FileStack st) = st
+
+
+-- |
+-- Create a stack holding a single file.
+singletonStack :: File -> FileStack
+singletonStack f = FileStack (f :| [])
+
+
+-- |
+-- Get the top-level file.
+topFile :: FileStack -> File
+topFile = NonEmpty.head . getFileStack
+
+
+-- |
+-- Apply a function to the top-level file.
+modifyTop :: (File -> File) -> FileStack -> FileStack
+modifyTop g (FileStack (f :| rest)) = FileStack (g f :| rest)
 
 
 -- |
@@ -69,50 +92,44 @@ decCurrentPage f
 -- |
 -- Increment page number of top-level record.
 incPage :: FileStack -> FileStack
-incPage st = FileStack $ (incCurrentPage (head $ getFileStack st)) : (tail $ getFileStack st)
+incPage = modifyTop incCurrentPage
 
 
 -- |
 -- Decrement page number of top-level record.
 decPage :: FileStack -> FileStack
-decPage st = FileStack $ (decCurrentPage (head $ getFileStack st)) : (tail $ getFileStack st)
+decPage = modifyTop decCurrentPage
 
 
 -- |
 -- Get the current page number of the top-level record.
 getPageNumber :: FileStack -> Int
-getPageNumber st = currentPage (head $ getFileStack st)
+getPageNumber = currentPage . topFile
 
 
 -- |
 -- Get the text of the top-level record.
 getText :: FileStack -> [Text.Text]
-getText st = text (head $ getFileStack st)
+getText = text . topFile
 
 
 -- |
 -- Return the number of Files on FileStack.
 stackSize :: FileStack -> Int
-stackSize (FileStack files) = length files
+stackSize = NonEmpty.length . getFileStack
 
 
 -- |
--- True of stack is empty.
-isStackEmpty :: FileStack -> Bool
-isStackEmpty (FileStack files) = length files == 0
-
-
--- |
--- Append a new File to FileStack.
+-- Put a new File on top of FileStack.
 addFile :: File -> FileStack -> FileStack
-addFile f stack = FileStack (f : getFileStack stack)
+addFile f (FileStack files) = FileStack (NonEmpty.cons f files)
+
 
 -- |
 -- Drop top-level file from file stack.
-dropFile :: FileStack -> FileStack
-dropFile stack
-    | isStackEmpty stack = error "Cannot drop file: stack is already empty."
-    | otherwise = FileStack (tail $ getFileStack stack)
+-- Returns Nothing if it was the last file.
+dropFile :: FileStack -> Maybe FileStack
+dropFile (FileStack (_ :| rest)) = FileStack <$> NonEmpty.nonEmpty rest
 
 
 -- |
@@ -125,7 +142,7 @@ runHCat = do
     hSetBuffering stdout NoBuffering
     finfo <- fileInfo targetFilePath
     let pages = paginate termSize finfo contents
-    withRawInput $ showPages (FileStack [File 0 pages])
+    withRawInput $ showPages (singletonStack (File 0 pages))
 
 
 -- |
@@ -247,9 +264,7 @@ createHelp termSize currentTime stack =
 
 -- | Show and navigate pages.
 showPages :: FileStack -> IO ()
-showPages stack
-    | isStackEmpty stack = return ()
-    | otherwise = do
+showPages stack = do
         clearScreen
         TextIO.putStrLn $ pages !! page
         cont <- getContinue
@@ -268,7 +283,7 @@ showPages stack
                                 beep
                                 showPages stack)
                         else (showPages (incPage stack))
-            Cancel  -> showPages (dropFile stack)
+            Cancel  -> maybe (return ()) showPages (dropFile stack)
             Quit    -> return ()
         where
             beep :: IO ()

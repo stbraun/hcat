@@ -4,6 +4,7 @@ module Specs (
     where
 
 import qualified Data.ByteString as BS
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import qualified Data.Time.Clock as Clock
 import Data.Time.Calendar.OrdinalDate as OD
@@ -43,8 +44,8 @@ specHCat = do
             (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo Text.empty)
                 `shouldBe` 1
         it "shall show the status line on the page of an empty text." $
-            (head $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=120} fInfo Text.empty)
-                `shouldSatisfy` (contains "page: 1 of 1")
+            (paginate ScreenDimensions {screenRows=(7+2), screenColumns=120} fInfo Text.empty)
+                `shouldSatisfy` (\pages -> length pages == 1 && all (contains "page: 1 of 1") pages)
     describe "decodeText" $ do
         it "shall decode valid UTF-8." $
             decodeText (BS.pack [0x63, 0x61, 0x66, 0xC3, 0xA9])
@@ -106,34 +107,44 @@ specHCat = do
                 `shouldBe` 0
     describe "incPage" $ do
         it "shall increment the page number of the top-level record." $
-            (currentPage $ head (getFileStack $ incPage (stack 0))) `shouldBe` 1
+            (currentPage $ topFile $ incPage (stack 0)) `shouldBe` 1
     describe "decPage" $ do
         it "shall decrement the page number of the top--level record" $
-            (currentPage $ head (getFileStack $ decPage (stack 2))) `shouldBe` 1
+            (currentPage $ topFile $ decPage (stack 2)) `shouldBe` 1
     describe "getText" $ do
         it "shall return the text of the top-level record." $
-            (head (getText (stack 0))) `shouldSatisfy`
-                (contains "The first line.")
+            (take 1 (getText (stack 0))) `shouldBe` [Text.pack "The first line."]
         it "shall return all lines of the text." $
             (length (getText (stack 0))) `shouldBe` 3
     describe "getPageNumber" $ do
         it "shall return the current page of the top-level record." $
             (getPageNumber (stack 21)) `shouldBe` 21
+    describe "addFile" $ do
+        it "shall put the new file on top of the stack." $
+            (getText $ addFile (File 0 [Text.pack "New."]) (stack 0)) `shouldBe` [Text.pack "New."]
+        it "shall increase the stack size by one." $
+            (stackSize $ addFile (File 0 [Text.pack "New."]) (stack 0)) `shouldBe` 3
+    describe "dropFile" $ do
+        it "shall remove the top-level file." $
+            (getText <$> dropFile (stack 0)) `shouldBe` Just (map Text.pack ["A first line.", "A second sentence spans", "lines 2 and 3."])
+        it "shall return Nothing when dropping the last file." $
+            (stackSize <$> (dropFile (stack 0) >>= dropFile)) `shouldBe` Nothing
 
 
 -- |
 -- Provide a sample file stack.
 -- Initialize the page number of the top-level record with given value.
 stack :: Int -> FileStack
-stack page = FileStack [
+stack page = FileStack (
           File {currentPage = page,
                 text = [ Text.pack "The first line."
                        , Text.pack "The second sentence spans"
-                       , Text.pack "lines 2 and 3."]},
+                       , Text.pack "lines 2 and 3."]}
+       :| [
           File {currentPage = 2,
                 text = [ Text.pack "A first line."
                 , Text.pack "A second sentence spans"
-                , Text.pack "lines 2 and 3."]}]
+                , Text.pack "lines 2 and 3."]}])
 
 -- |
 -- Checks whether string is contained in text.
