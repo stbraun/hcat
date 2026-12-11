@@ -2,6 +2,8 @@
 
 ## Unreleased changes
 
+## 0.2.0.0 — 2026-12-11
+
 - Added `-h`/`--help` and `-V`/`--version` options; `--` ends the options.
 - Invalid arguments and unreadable files give a short error message
   (exit code 2 and 1) instead of a raw exception.
@@ -15,3 +17,4 @@
 - hcat quits at the end of its input and on Ctrl-D.
 - hcat redraws when the terminal is resized and keeps the top line of the current page in view.
 - Lines are wrapped by display width: tabs expand to 8-column stops, CJK characters and most emoji take two columns, combining marks none.
+- Added a Makefile with build, test, install, uninstall, bump and clean targets.
