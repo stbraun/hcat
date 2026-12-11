@@ -10,3 +10,4 @@
 - The status line shows the file size in bytes.
 - Terminal echo is restored when hcat exits, also after Ctrl-C.
 - hcat quits at the end of its input and on Ctrl-D.
+- hcat redraws when the terminal is resized and keeps the top line of the current page in view.

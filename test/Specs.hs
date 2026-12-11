@@ -5,6 +5,7 @@ module Specs (
 
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Text as Text
 import qualified Data.Time.Clock as Clock
 import Data.Time.Calendar.OrdinalDate as OD
@@ -93,17 +94,17 @@ specHCat = do
                 `shouldBe` map Text.pack ["a", "b", "c"]
     describe "incCurrentPage" $ do
         it "shall do nothing if page is already last page." $
-            (currentPage (incCurrentPage (File 1 [Text.pack "T1", Text.pack "T2"])))
+            (currentPage (incCurrentPage (pagesFile 1 [Text.pack "T1", Text.pack "T2"])))
                 `shouldBe` 1
         it "shall increment the page number if page is not already last page." $
-            (currentPage (incCurrentPage (File 0 [Text.pack "T1", Text.pack "T2"])))
+            (currentPage (incCurrentPage (pagesFile 0 [Text.pack "T1", Text.pack "T2"])))
                 `shouldBe` 1
     describe "decCurrentPage" $ do
         it "shall do nothing if page is already first page." $
-            (currentPage (decCurrentPage (File 0 [Text.pack "T1", Text.pack "T2"])))
+            (currentPage (decCurrentPage (pagesFile 0 [Text.pack "T1", Text.pack "T2"])))
                 `shouldBe` 0
         it "shall decrement the page number if page is not already first page." $
-            (currentPage (decCurrentPage (File 1 [Text.pack "T1", Text.pack "T2"])))
+            (currentPage (decCurrentPage (pagesFile 1 [Text.pack "T1", Text.pack "T2"])))
                 `shouldBe` 0
     describe "incPage" $ do
         it "shall increment the page number of the top-level record." $
@@ -119,11 +120,36 @@ specHCat = do
     describe "getPageNumber" $ do
         it "shall return the current page of the top-level record." $
             (getPageNumber (stack 21)) `shouldBe` 21
+    describe "repaginate" $ do
+        -- 30 rows give 28 text rows per page, 10 rows give 8.
+        let onPage n f = f { currentPage = n }
+            numbered = mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo numberedText
+        it "shall keep the top line of the page when the screen gets smaller." $
+            topRow (repaginate ScreenDimensions {screenRows=10, screenColumns=80} (onPage 2 numbered))
+                `shouldBe` Text.pack "57"
+        it "shall show the page containing the old top line when the screen gets larger." $
+            topRow (repaginate ScreenDimensions {screenRows=60, screenColumns=80} (onPage 3 numbered))
+                `shouldBe` Text.pack "59"
+        it "shall not go beyond the last page." $
+            currentPage (repaginate ScreenDimensions {screenRows=200, screenColumns=80} (onPage 3 numbered))
+                `shouldBe` 0
+        it "shall keep the top line when the lines wrap differently." $
+            topRow (repaginate ScreenDimensions {screenRows=30, screenColumns=10}
+                       (onPage 1 (mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo wrappingText)))
+                `shouldBe` Text.pack "line 29"
+        it "shall remember the new screen size." $
+            renderedFor (repaginate ScreenDimensions {screenRows=10, screenColumns=40} numbered)
+                `shouldBe` ScreenDimensions {screenRows=10, screenColumns=40}
+    describe "resizeStack" $ do
+        it "shall render all files for the new screen size." $
+            (map renderedFor $ NonEmpty.toList $ getFileStack $
+                resizeStack ScreenDimensions {screenRows=10, screenColumns=40} (stack 0))
+                `shouldBe` replicate 2 ScreenDimensions {screenRows=10, screenColumns=40}
     describe "addFile" $ do
         it "shall put the new file on top of the stack." $
-            (getText $ addFile (File 0 [Text.pack "New."]) (stack 0)) `shouldBe` [Text.pack "New."]
+            (getText $ addFile (pagesFile 0 [Text.pack "New."]) (stack 0)) `shouldBe` [Text.pack "New."]
         it "shall increase the stack size by one." $
-            (stackSize $ addFile (File 0 [Text.pack "New."]) (stack 0)) `shouldBe` 3
+            (stackSize $ addFile (pagesFile 0 [Text.pack "New."]) (stack 0)) `shouldBe` 3
     describe "dropFile" $ do
         it "shall remove the top-level file." $
             (getText <$> dropFile (stack 0)) `shouldBe` Just (map Text.pack ["A first line.", "A second sentence spans", "lines 2 and 3."])
@@ -136,15 +162,44 @@ specHCat = do
 -- Initialize the page number of the top-level record with given value.
 stack :: Int -> FileStack
 stack page = FileStack (
-          File {currentPage = page,
-                text = [ Text.pack "The first line."
-                       , Text.pack "The second sentence spans"
-                       , Text.pack "lines 2 and 3."]}
+          pagesFile page [ Text.pack "The first line."
+                         , Text.pack "The second sentence spans"
+                         , Text.pack "lines 2 and 3."]
        :| [
-          File {currentPage = 2,
-                text = [ Text.pack "A first line."
-                , Text.pack "A second sentence spans"
-                , Text.pack "lines 2 and 3."]}])
+          pagesFile 2 [ Text.pack "A first line."
+                      , Text.pack "A second sentence spans"
+                      , Text.pack "lines 2 and 3."]])
+
+
+-- |
+-- A File with the given current page and pre-rendered pages.
+-- Its source is empty; use mkFile for files that are paginated from a text.
+pagesFile :: Int -> [Text.Text] -> File
+pagesFile page pages = File { currentPage = page
+                            , text = pages
+                            , fileSource = FileSource fInfo Text.empty
+                            , renderedFor = ScreenDimensions 25 80 }
+
+
+-- |
+-- A text with the numbered lines "1" to "100".
+numberedText :: Text.Text
+numberedText = Text.unlines $ map (Text.pack . show) [1 .. 100 :: Int]
+
+
+-- |
+-- A text whose lines "line 1 abcdefghij" ... "line 100 abcdefghij" wrap into
+-- two rows on a screen 10 columns wide.
+wrappingText :: Text.Text
+wrappingText = Text.unlines [ Text.pack ("line " ++ show n ++ " abcdefghij") | n <- [1 .. 100 :: Int] ]
+
+
+-- |
+-- The first row of the current page of a File.
+topRow :: File -> Text.Text
+topRow f = case Text.lines (text f !! currentPage f) of
+    (row : _) -> row
+    []        -> Text.empty
 
 -- |
 -- Checks whether string is contained in text.

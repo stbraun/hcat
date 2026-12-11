@@ -24,6 +24,10 @@ import qualified Data.Text.IO as TextIO
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Control.Exception as Exception
+import Control.Concurrent (forkIO, killThread)
+import Control.Concurrent.Chan (Chan, newChan, readChan, writeChan)
+import Control.Monad (unless)
+import qualified System.Posix.Signals.Exts as Signals
 import qualified Data.Time.Clock as Clock
 import qualified Data.Time.Format as TimeFormat
 import qualified System.Directory as Directory
@@ -31,11 +35,51 @@ import qualified Text.Printf as Printf
 
 
 -- |
--- File represents a text and its current page counter.
+-- File represents a text, its pages rendered for the current terminal size
+-- and its current page counter.
+-- The source is kept so the pages can be rendered again when the terminal is resized.
 data File = File {
     currentPage :: Int,
-    text        :: [Text.Text]
+    text        :: [Text.Text],
+    fileSource  :: FileSource,
+    renderedFor :: ScreenDimensions   -- ^ screen size the pages were rendered for
 } deriving Show
+
+
+-- |
+-- The unrendered text of a File and the information for its status line.
+data FileSource = FileSource {
+    sourceInfo :: FileInfo,
+    sourceText :: Text.Text
+} deriving Show
+
+
+-- |
+-- Create a File showing its first page, rendered for the given screen size.
+mkFile :: ScreenDimensions -> FileInfo -> Text.Text -> File
+mkFile dims finfo contents =
+    File 0 (paginate dims finfo contents) (FileSource finfo contents) dims
+
+
+-- |
+-- Render the pages of a File again for a new screen size.
+-- The new current page is the one containing the source line
+-- that was at the top of the old current page, so the view keeps its place.
+repaginate :: ScreenDimensions -> File -> File
+repaginate newDims f =
+    f { currentPage = newPage, text = newPages, renderedFor = newDims }
+    where
+        FileSource finfo contents = fileSource f
+        oldDims = renderedFor f
+        newPages = paginate newDims finfo contents
+        sourceLines = Text.lines contents
+        -- number of screen rows each source line takes after wrapping
+        rowCounts dims = map (length . wordWrap (screenColumns dims)) sourceLines
+        oldTopRow = currentPage f * pageRows oldDims
+        -- source line containing the old top row: count the lines ending at or before it
+        topLine = length $ takeWhile (<= oldTopRow) $ scanl1 (+) (rowCounts oldDims)
+        newTopRow = sum $ take topLine (rowCounts newDims)
+        newPage = min (length newPages - 1) (newTopRow `div` pageRows newDims)
 
 
 -- |
@@ -43,6 +87,12 @@ data File = File {
 -- The stack is never empty: dropping the last file yields Nothing.
 newtype FileStack = FileStack (NonEmpty File)
     deriving Show
+
+
+-- |
+-- Render all files on the stack again for a new screen size.
+resizeStack :: ScreenDimensions -> FileStack -> FileStack
+resizeStack dims (FileStack files) = FileStack (fmap (repaginate dims) files)
 
 
 -- |
@@ -75,7 +125,7 @@ modifyTop g (FileStack (f :| rest)) = FileStack (g f :| rest)
 incCurrentPage :: File -> File
 incCurrentPage f
     | currentPage f == length (text f) - 1 = f
-    | otherwise = File (1 + currentPage f) (text f)
+    | otherwise = f { currentPage = currentPage f + 1 }
 
 
 -- |
@@ -84,7 +134,7 @@ incCurrentPage f
 decCurrentPage :: File -> File
 decCurrentPage f
     | currentPage f == 0 = f
-    | otherwise = File ((currentPage f) - 1) (text f)
+    | otherwise = f { currentPage = currentPage f - 1 }
 
 
 -- |
@@ -139,8 +189,49 @@ runHCat = do
     termSize <- getTerminalSize
     hSetBuffering stdout NoBuffering
     finfo <- fileInfo targetFilePath
-    let pages = paginate termSize finfo contents
-    withRawInput $ showPages (singletonStack (File 0 pages))
+    withRawInput $ do
+        events <- newChan
+        withResizeEvents events $ withKeyReader events $
+            showPages events (singletonStack (mkFile termSize finfo contents))
+
+
+-- |
+-- Events handled by the pager loop.
+data Event
+    = KeyEvent ContinueCancel           -- ^ a key mapped to a command
+    | ResizeEvent                       -- ^ the terminal was resized
+    | InputFailed Exception.IOException  -- ^ reading the keyboard failed
+
+
+-- |
+-- Read keys in a separate thread while the action runs and send them as events,
+-- so the pager loop can react to resize events while waiting for a key.
+-- The thread ends after Quit or when reading fails, and is stopped when the action ends:
+-- while it waits for a key it holds the lock on stdin, which 'withRawInput' needs
+-- to restore the terminal settings.
+withKeyReader :: Chan Event -> IO a -> IO a
+withKeyReader events action =
+    Exception.bracket (forkIO loop) killThread (const action)
+    where
+        loop = do
+            result <- Exception.try getContinue
+            case result of
+                Left err -> writeChan events (InputFailed err)
+                Right cmd -> do
+                    writeChan events (KeyEvent cmd)
+                    unless (cmd == Quit) loop
+
+
+-- |
+-- Send a ResizeEvent whenever the terminal is resized (SIGWINCH)
+-- while the action runs; the previous signal handler is restored afterwards.
+withResizeEvents :: Chan Event -> IO a -> IO a
+withResizeEvents events action =
+    Exception.bracket
+        (Signals.installHandler Signals.windowChange
+            (Signals.Catch (writeChan events ResizeEvent)) Nothing)
+        (\oldHandler -> Signals.installHandler Signals.windowChange oldHandler Nothing)
+        (const action)
 
 
 -- |
@@ -236,9 +327,7 @@ createHelp:: ScreenDimensions -> Clock.UTCTime -> FileStack -> FileStack
 createHelp termSize currentTime stack =
     addFile file stack
     where
-        file = File {
-            currentPage = 0
-          , text = paginate termSize fInfo rawText }
+        file = mkFile termSize fInfo rawText
         rawText = Text.pack $
             reverseVideo
             ++ "=== HCat Help ==="
@@ -261,29 +350,36 @@ createHelp termSize currentTime stack =
 
 
 -- | Show and navigate pages.
-showPages :: FileStack -> IO ()
-showPages stack = do
+-- Draws the current page, then waits for the next key or resize event.
+showPages :: Chan Event -> FileStack -> IO ()
+showPages events stack = do
         clearScreen
         TextIO.putStrLn $ pages !! page
-        cont <- getContinue
-        case cont of
-            Help -> do
-                screenDims <- getTerminalSize
-                currentTime <- Clock.getCurrentTime
-                showPages $ createHelp screenDims currentTime stack
-            Previous -> if isFirstPage
-                        then (do
-                                beep
-                                showPages stack)
-                        else showPages (decPage stack)
-            Continue -> if isLastPage
-                        then (do
-                                beep
-                                showPages stack)
-                        else (showPages (incPage stack))
-            Cancel  -> maybe (return ()) showPages (dropFile stack)
-            Quit    -> return ()
+        waitForEvent
         where
+            continue = showPages events
+            waitForEvent = do
+                event <- readChan events
+                case event of
+                    ResizeEvent -> do
+                        screenDims <- getTerminalSize
+                        continue (resizeStack screenDims stack)
+                    InputFailed err -> Exception.throwIO err
+                    KeyEvent cmd -> handleCommand cmd
+            handleCommand cmd =
+                case cmd of
+                    Help -> do
+                        screenDims <- getTerminalSize
+                        currentTime <- Clock.getCurrentTime
+                        continue $ createHelp screenDims currentTime stack
+                    Previous -> if isFirstPage
+                                then beep >> continue stack
+                                else continue (decPage stack)
+                    Continue -> if isLastPage
+                                then beep >> continue stack
+                                else continue (incPage stack)
+                    Cancel  -> maybe (return ()) continue (dropFile stack)
+                    Quit    -> return ()
             beep :: IO ()
             beep = putStr "\a"
             page :: Int
@@ -294,6 +390,7 @@ showPages stack = do
             isFirstPage = page == 0
             isLastPage :: Bool
             isLastPage = page + 1 == (length pages)
+
 
 -- |
 -- Group text into pages.
@@ -333,7 +430,14 @@ wordWrap lineLength lineText
 data ScreenDimensions = ScreenDimensions {
     screenRows :: Int,
     screenColumns :: Int
-  } deriving Show
+  } deriving (Eq, Show)
+
+
+-- |
+-- Number of text rows on a page: the screen height minus the status line
+-- and the empty line at the bottom, but at least one row.
+pageRows :: ScreenDimensions -> Int
+pageRows dims = max 1 (screenRows dims - 2)
 
 
 -- |
@@ -342,8 +446,7 @@ data ScreenDimensions = ScreenDimensions {
 paginate :: ScreenDimensions -> FileInfo -> Text.Text -> [Text.Text]
 paginate (ScreenDimensions rows cols) finfo text =
     let
-        -- consider status line and empty line at bottom, but keep at least one text row
-        rows' = max 1 (rows - 2)
+        rows' = pageRows (ScreenDimensions rows cols)
         wrappedLines = concatMap (wordWrap cols) (Text.lines text)
         -- an empty text still gets one (empty) page, so there is always a page to show
         pageGroups = case groupsOf rows' wrappedLines of
