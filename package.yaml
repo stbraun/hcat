@@ -24,12 +24,12 @@ dependencies:
 
 library:
   source-dirs: src
-  ghc-options:
-  - -package bytestring
-  - -package text
-  - -package process
-  - -package directory
-  - -package time
+  dependencies:
+  - bytestring
+  - text
+  - process
+  - directory
+  - time
 
 executables:
   hcat:
@@ -39,8 +39,6 @@ executables:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
-    - -package bytestring
-    - -package text
     dependencies:
     - hcat
 
@@ -52,9 +50,9 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
-    - -package text
-    - -package time
     dependencies:
     - hcat
     - hspec
+    - text
+    - time
 

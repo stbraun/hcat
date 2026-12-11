@@ -32,6 +32,23 @@ specHCat = do
         it "shall create 2 pages for a page length of 7 and 4 columns." $
             (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=4} fInfo text)
                 `shouldBe` 2
+        it "shall terminate and put one line per page if the terminal has 2 rows or less." $
+            (length $ paginate ScreenDimensions {screenRows=2, screenColumns=40} fInfo text)
+                `shouldBe` 7
+        it "shall terminate if the terminal has no columns." $
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=0} fInfo text)
+                `shouldBe` 5
+        it "shall create 1 page for an empty text." $
+            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo Text.empty)
+                `shouldBe` 1
+        it "shall show the status line on the page of an empty text." $
+            (head $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=120} fInfo Text.empty)
+                `shouldSatisfy` (contains "page: 1 of 1")
+    describe "groupsOf" $ do
+        it "shall split a list into groups of the given size." $
+            groupsOf 2 [1, 2, 3, 4, 5 :: Int] `shouldBe` [[1, 2], [3, 4], [5]]
+        it "shall treat a group size below 1 as 1." $
+            groupsOf 0 [1, 2, 3 :: Int] `shouldBe` [[1], [2], [3]]
     describe "formatFileInfo" $ do
         -- Consider reverseVideo and resetVideo sequence (4 chars) at start resp. end of text!
         it "shall not truncate statusline if screen is wide enough." $
@@ -62,6 +79,9 @@ specHCat = do
         it "shall hard wrap if the line is shorter than the first word of the text." $
             (wordWrap 11 (Text.pack "This-is-a-line.") !! 1)
                 `shouldBe` (Text.pack "ine.")
+        it "shall treat a line length below 1 as 1." $
+            wordWrap 0 (Text.pack "abc")
+                `shouldBe` map Text.pack ["a", "b", "c"]
     describe "incCurrentPage" $ do
         it "shall do nothing if page is already last page." $
             (currentPage (incCurrentPage (File 1 [Text.pack "T1", Text.pack "T2"])))

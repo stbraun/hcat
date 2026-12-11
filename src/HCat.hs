@@ -123,7 +123,21 @@ runHCat = do
     hSetBuffering stdout NoBuffering
     finfo <- fileInfo targetFilePath
     let pages = paginate termSize finfo contents
-    showPages (FileStack [File 0 pages])
+    withRawInput $ showPages (FileStack [File 0 pages])
+
+
+-- |
+-- Run an action with unbuffered input and echo switched off,
+-- and restore the previous terminal settings afterwards,
+-- even if the action ends with an exception (e.g. Ctrl-C or end of input).
+withRawInput :: IO a -> IO a
+withRawInput action = do
+    oldBuffering <- hGetBuffering stdin
+    oldEcho <- hGetEcho stdin
+    Exception.bracket_
+        (hSetBuffering stdin NoBuffering >> hSetEcho stdin False)
+        (hSetBuffering stdin oldBuffering >> hSetEcho stdin oldEcho)
+        action
 
 
 -- |
@@ -172,9 +186,8 @@ resetVideo = "\^[[0m"
 -- |
 -- Get keys and map to commands.
 getContinue :: IO ContinueCancel
+-- Expects stdin to be unbuffered and without echo, see 'withRawInput'.
 getContinue = do
-    hSetBuffering stdin NoBuffering
-    hSetEcho stdin False
     c <- hGetChar stdin
     case c of
         'h' -> return Help
@@ -252,8 +265,11 @@ showPages stack
 
 -- |
 -- Group text into pages.
+-- A group size below 1 is treated as 1, otherwise the recursion would never terminate.
 groupsOf :: Int -> [a] -> [[a]]
 groupsOf _ [] = []
+groupsOf n elems
+    | n < 1 = groupsOf 1 elems
 groupsOf n elems =
     let (hd, tl) = splitAt n elems
     in hd : groupsOf n tl
@@ -261,8 +277,10 @@ groupsOf n elems =
 
 -- |
 -- Wrap a line between words if possible.
+-- A line length below 1 is treated as 1, otherwise the recursion would never terminate.
 wordWrap :: Int -> Text.Text -> [Text.Text]
 wordWrap lineLength lineText
+    | lineLength < 1 = wordWrap 1 lineText
     | Text.length lineText <= lineLength = [lineText]
     | otherwise =
         let
@@ -292,9 +310,14 @@ data ScreenDimensions = ScreenDimensions {
 paginate :: ScreenDimensions -> FileInfo -> Text.Text -> [Text.Text]
 paginate (ScreenDimensions rows cols) finfo text =
     let
-        rows' = rows - 2  -- consider status line and empty line at bottom
+        -- consider status line and empty line at bottom, but keep at least one text row
+        rows' = max 1 (rows - 2)
         wrappedLines = concatMap (wordWrap cols) (Text.lines text)
-        pages = map (Text.unlines . padTo rows') $ groupsOf rows' wrappedLines
+        -- an empty text still gets one (empty) page, so there is always a page to show
+        pageGroups = case groupsOf rows' wrappedLines of
+            []     -> [[]]
+            groups -> groups
+        pages = map (Text.unlines . padTo rows') pageGroups
         pageCount = length pages
         statusLines = map (formatFileInfo finfo cols pageCount) [1..pageCount]
     in zipWith (<>) pages statusLines
