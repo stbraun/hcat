@@ -4,8 +4,6 @@
 -- Forward and backward scrolling are supported.
 
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE RecordWildCards #-}
 
 
@@ -636,13 +634,9 @@ paginate (ScreenDimensions rows cols) finfo text =
             take lineCount $ rowsToPad <> repeat ""
 
 
-{- |
-Determine the size of the terminal.
-This code depends on the OS and a tool named "tput".
-
->>> getTerminalSize
-ScreenDimensions {screenRows = 67, screenColumns = 103}
--}
+-- |
+-- Determine the size of the terminal with the tool "tput" on macOS and Linux.
+-- On other systems a 25 x 80 terminal is assumed.
 getTerminalSize :: IO ScreenDimensions
 getTerminalSize =
     case System.Info.os of
@@ -671,13 +665,10 @@ data FileInfo = FileInfo {
 } deriving Show
 
 
-{- |
-Determine relevant information of the file to view.
-
->>>  fileInfo "src/HCat.hs"
-FileInfo {filePath = "src/HCat.hs", fileSize = 8450, fileMTime = 2022-05-21 15:18:59.607415167 UTC, fileReadable = True, fileWriteable = True, fileExecutable = False}
--}
-fileInfo :: FilePath -> IO  FileInfo
+-- |
+-- Determine the information for the status line of the file to view:
+-- its size in bytes, modification time and permissions.
+fileInfo :: FilePath -> IO FileInfo
 fileInfo filePath = do
     perms <- Directory.getPermissions filePath
     mtime <- Directory.getModificationTime filePath
@@ -692,22 +683,13 @@ fileInfo filePath = do
     }
 
 
-{- |
-Format the status line.
-Consider the case of terminal width less than the length of the status line.
-
-In the first example maxWidth is set to 80 and the status line is truncated after the timestamp.
-The trailing ... make this clear.
-
->>> finfo <- fileInfo "src/HCat.hs"
->>> formatFileInfo finfo 80 2 1
-"\ESC[7msrc/HCat.hs | permissions: rw- | 8450 bytes | modified: 2022-05-21 15:18:59 |...\ESC[0m"
-
-After increasing the linelength to 90 the complete status line can be rendered.
-
->>> formatFileInfo finfo 90 2 1
-"\ESC[7msrc/HCat.hs | permissions: rw- | 8450 bytes | modified: 2022-05-21 15:18:59 | page: 1 of 2\ESC[0m"
--}
+-- |
+-- Format the status line for the given screen width, total number of pages
+-- and current page, in reverse video:
+--
+-- > path | permissions: rw- | 1234 bytes | modified: 2026-01-31 12:00:00 | page: 1 of 2
+--
+-- If the line is wider than the screen, it is cut off and ends with "...".
 formatFileInfo :: FileInfo -> Int -> Int -> Int -> Text.Text
 formatFileInfo FileInfo{..} maxWidth totalPages currentPage =
     let

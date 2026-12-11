@@ -4,3 +4,5 @@
 Session.vim
 dist-newstyle/
 
+.vscode/
+.DS_Store
