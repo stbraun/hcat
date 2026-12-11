@@ -2,6 +2,9 @@
 
 ## Unreleased changes
 
+- Added `-h`/`--help` and `-V`/`--version` options; `--` ends the options.
+- Invalid arguments and unreadable files give a short error message
+  (exit code 2 and 1) instead of a raw exception.
 - Build with GHC 9.10.3 on the `lts-24.71` snapshot; dependencies are declared
   in `package.yaml` instead of passed as `-package` flags.
 - hcat no longer hangs on very small terminals (2 rows or fewer, or 0 columns).

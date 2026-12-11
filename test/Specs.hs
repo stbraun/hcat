@@ -19,6 +19,28 @@ import HCat
 -- Test specifications for HCat module.
 specHCat :: Spec
 specHCat = do
+    describe "parseArgs" $ do
+        it "shall view the given file." $
+            parseArgs ["notes.txt"] `shouldBe` Right (ViewFile "notes.txt")
+        it "shall show the help for -h and --help." $
+            map parseArgs [["-h"], ["--help"]] `shouldBe` replicate 2 (Right ShowHelp)
+        it "shall show the version for -V and --version." $
+            map parseArgs [["-V"], ["--version"]] `shouldBe` replicate 2 (Right ShowVersion)
+        it "shall prefer help over a file name and other arguments." $
+            parseArgs ["notes.txt", "--help", "more.txt"] `shouldBe` Right ShowHelp
+        it "shall take the argument after -- as file name, even if it starts with -." $
+            parseArgs ["--", "-notes.txt"] `shouldBe` Right (ViewFile "-notes.txt")
+        it "shall not treat --help after -- as an option." $
+            parseArgs ["--", "--help"] `shouldBe` Right (ViewFile "--help")
+        it "shall reject unknown options." $
+            parseArgs ["-x"] `shouldBe` Left "unknown option: -x"
+        it "shall reject a missing file name." $
+            parseArgs [] `shouldBe` Left "no file given"
+        it "shall reject more than one file." $
+            parseArgs ["a.txt", "b.txt"] `shouldSatisfy` either (const True) (const False)
+    describe "versionText" $ do
+        it "shall name the program and its version." $
+            versionText `shouldSatisfy` (\v -> take 5 v == "hcat " && length v > 5)
     describe "paginate" $ do
         -- Consider 2 lines for status line.
         let

@@ -25,7 +25,7 @@ All logic lives in one module, `src/HCat.hs`; `app/Main.hs` only calls `runHCat`
 
 Flow of `runHCat`:
 
-1. `handleArgs` accepts exactly one file path.
+1. `parseArgs` (pure, tested) turns the arguments into a `Command`: `--help`, `--version`, or one file to view. Argument errors exit with code 2; `viewFile` reports unreadable files and exits with code 1. The version comes from the generated `Paths_hcat` module. `usageText` and `keysText` are shared by `--help` and the in-pager help screen.
 2. The file is read as bytes and decoded with `decodeText` (lenient UTF-8, invalid bytes become U+FFFD).
 3. `getTerminalSize` asks `tput` for the size (25 × 80 fallback on other OSes).
 4. `paginate` turns the text into fully rendered pages: lines are wrapped with `wordWrap`, grouped with `groupsOf`, padded to the screen height, and each page gets its own status line from `formatFileInfo` (ANSI reverse video, truncated to the width).

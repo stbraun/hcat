@@ -21,10 +21,17 @@ stack test               # run the test suite
 ## Usage
 
 ```sh
-hcat <filepath>
+hcat [options] <filepath>
 ```
 
-hcat views one file at a time. Files are read as UTF-8; bytes that are not valid
+| Option            | Action                                            |
+|-------------------|---------------------------------------------------|
+| `-h`, `--help`    | show the help and exit                            |
+| `-V`, `--version` | show the version and exit                         |
+| `--`              | end of options, for file names starting with `-`  |
+
+hcat views one file at a time. Invalid arguments exit with code 2, a file that
+cannot be read with code 1. Files are read as UTF-8; bytes that are not valid
 UTF-8 are shown as `�`.
 
 ### Keys

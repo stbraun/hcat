@@ -14,10 +14,14 @@ module HCat where
 import System.IO
 import System.Info
 import qualified System.Process as Process
-import qualified System.IO.Error as IOError
 import qualified System.Environment as Env
+import qualified System.IO.Error as IOError
+import qualified System.Exit as Exit
+import Data.Version (showVersion)
+import qualified Paths_hcat
 import qualified Data.ByteString as BS
 import qualified Data.Char as Char
+import qualified Data.List as List
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Text as Text
@@ -185,11 +189,55 @@ dropFile (FileStack (_ :| rest)) = FileStack <$> NonEmpty.nonEmpty rest
 -- The top-level function.
 runHCat :: IO ()
 runHCat = do
-    targetFilePath <- eitherToErr =<< handleArgs
-    contents <- decodeText <$> BS.readFile targetFilePath
+    args <- Env.getArgs
+    case parseArgs args of
+        Left err -> do
+            hPutStrLn stderr ("hcat: " ++ err)
+            hPutStrLn stderr "Try 'hcat --help' for more information."
+            Exit.exitWith (Exit.ExitFailure 2)
+        Right ShowHelp -> putStr helpText
+        Right ShowVersion -> putStrLn versionText
+        Right (ViewFile targetFilePath) -> viewFile targetFilePath
+
+
+-- |
+-- Show a file in the pager.
+-- If the file cannot be read, print a short error and exit with code 1.
+viewFile :: FilePath -> IO ()
+viewFile targetFilePath = do
+    isDirectory <- Directory.doesDirectoryExist targetFilePath
+    if isDirectory
+        then failWith "is a directory"
+        else loadAndShow
+    where
+      failWith reason = do
+          hPutStrLn stderr ("hcat: " ++ targetFilePath ++ ": " ++ reason)
+          Exit.exitWith (Exit.ExitFailure 1)
+      loadAndShow = do
+        loaded <- Exception.try $ do
+            contents <- decodeText <$> BS.readFile targetFilePath
+            finfo <- fileInfo targetFilePath
+            return (contents, finfo)
+        case loaded of
+            Left err -> failWith (describeIOError err)
+            Right (contents, finfo) -> showFile contents finfo
+
+
+-- |
+-- A short description of why a file could not be read.
+describeIOError :: Exception.IOException -> String
+describeIOError err
+    | IOError.isDoesNotExistError err = "no such file"
+    | IOError.isPermissionError err = "permission denied"
+    | otherwise = IOError.ioeGetErrorString err
+
+
+-- |
+-- Run the pager on the contents of a file.
+showFile :: Text.Text -> FileInfo -> IO ()
+showFile contents finfo = do
     termSize <- getTerminalSize
     hSetBuffering stdout NoBuffering
-    finfo <- fileInfo targetFilePath
     withRawInput $ do
         events <- newChan
         withResizeEvents events $ withKeyReader events $
@@ -258,24 +306,73 @@ withRawInput action = do
 
 
 -- |
--- Takes an Either and throws an exception in error case (Left).
--- Otherwise returns the Right value.
-eitherToErr :: Show a => Either a b -> IO b
-eitherToErr (Right a) = return a
-eitherToErr (Left e) = Exception.throwIO . IOError.userError $ show e
+-- What hcat was asked to do on the command line.
+data Command
+    = ShowHelp            -- ^ print the help and exit
+    | ShowVersion         -- ^ print the version and exit
+    | ViewFile FilePath   -- ^ show the file in the pager
+    deriving (Eq, Show)
 
 
 -- |
--- Parses and validates the command line arguments.
-handleArgs :: IO (Either String FilePath)
-handleArgs =
-    parseArgs <$> Env.getArgs
+-- Parse the command line arguments.
+-- Help and version options win over everything else before "--";
+-- "--" ends the options, so a file name starting with "-" can follow it.
+-- Returns an error message for invalid arguments.
+parseArgs :: [String] -> Either String Command
+parseArgs args
+    | any (`elem` ["-h", "--help"]) options = Right ShowHelp
+    | any (`elem` ["-V", "--version"]) options = Right ShowVersion
+    | otherwise =
+        case args of
+            [] -> Left "no file given"
+            ["--", path] -> Right (ViewFile path)
+            [arg] | isOption arg -> Left ("unknown option: " ++ arg)
+            [path] -> Right (ViewFile path)
+            _ -> Left "too many arguments; hcat shows one file at a time"
     where
-        parseArgs argumentList =
-            case argumentList of
-                [] -> Left "No arguments provided!"
-                [fname] -> Right fname
-                _   -> Left "Multiple files not supported."
+        options = takeWhile (/= "--") args
+        isOption arg = "-" `List.isPrefixOf` arg && arg /= "-"
+
+
+-- |
+-- The usage line, shown by --help and on the help screen.
+usageText :: String
+usageText = "usage: hcat [options] <filepath>\n"
+
+
+-- |
+-- The keys of the pager, shown by --help and on the help screen.
+keysText :: String
+keysText = unlines
+    [ "Keys:"
+    , "  space, n   next page"
+    , "  p          previous page"
+    , "  h          show this help"
+    , "  q          close the current screen (help or file)"
+    , "  Ctrl-D     quit hcat"
+    ]
+
+
+-- |
+-- The output of --help.
+helpText :: String
+helpText = unlines
+    [ usageText
+    , "Show a text file one screen at a time."
+    , ""
+    , "Options:"
+    , "  -h, --help      show this help and exit"
+    , "  -V, --version   show the version and exit"
+    , "  --              end of options; the next argument is the file"
+    , ""
+    ] ++ keysText
+
+
+-- |
+-- The output of --version, taken from the package version.
+versionText :: String
+versionText = "hcat " ++ showVersion Paths_hcat.version
 
 
 -- |
@@ -333,14 +430,10 @@ createHelp termSize currentTime stack =
             reverseVideo
             ++ "=== HCat Help ==="
             ++ resetVideo
-            ++ "\n\nusage: hcat <filepath>\n\n"
-            ++ "Commands:\n"
-            ++ "h - show this help\n"
-            ++ "<space> - next page\n"
-            ++ "n - next page\n"
-            ++ "p - previous page\n"
-            ++ "q - quit current file\n"
-            ++ "Ctrl-D - quit hcat\n"
+            ++ "\n\n"
+            ++ usageText
+            ++ "\n"
+            ++ keysText
         fInfo = FileInfo {
             filePath = "Help"
           , fileSize = Text.length rawText
