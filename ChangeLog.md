@@ -2,6 +2,8 @@
 
 ## Unreleased changes
 
+## 0.2.1.0 — 2026-12-12
+
 - Scroll by line with `j`, `enter` or the down arrow, and back with `k` or the up arrow.
 - The status line shows the source lines on the screen (`lines: 12-34 of 120`)
   instead of the page number.
