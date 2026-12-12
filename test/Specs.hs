@@ -41,34 +41,65 @@ specHCat = do
     describe "versionText" $ do
         it "shall name the program and its version." $
             versionText `shouldSatisfy` (\v -> take 5 v == "hcat " && length v > 5)
-    describe "paginate" $ do
-        -- Consider 2 lines for status line.
+    describe "mkFile" $ do
         let
             sampleText = Text.pack "line1\nline2\nline3\nline4\nline5\nline6\nline7"
-        it "shall create 4 pages for a page length of 2 (screenRows-2)" $
-            (length $ paginate ScreenDimensions {screenRows=(2+2), screenColumns=40} fInfo sampleText)
-                `shouldBe` 4
-        it "shall create 1 page for a page length of 7." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo sampleText)
-                `shouldBe` 1
-        it "shall create 1 page for a page length of 7 and 5 columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=5} fInfo sampleText)
-                `shouldBe` 1
-        it "shall create 2 pages for a page length of 7 and 4 columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=4} fInfo sampleText)
-                `shouldBe` 2
-        it "shall terminate and put one line per page if the terminal has 2 rows or less." $
-            (length $ paginate ScreenDimensions {screenRows=2, screenColumns=40} fInfo sampleText)
+        it "shall give one row per short line." $
+            rowCount (mkFile ScreenDimensions {screenRows=9, screenColumns=40} fInfo sampleText)
                 `shouldBe` 7
+        it "shall wrap lines longer than the screen width into several rows." $
+            rowCount (mkFile ScreenDimensions {screenRows=9, screenColumns=4} fInfo sampleText)
+                `shouldBe` 14
+        it "shall number the rows by their source line." $
+            map rowLine (rows (mkFile ScreenDimensions {screenRows=9, screenColumns=4} fInfo sampleText))
+                `shouldBe` concatMap (replicate 2) [1 .. 7]
         it "shall terminate if the terminal has no columns." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=0} fInfo sampleText)
-                `shouldBe` 5
-        it "shall create 1 page for an empty text." $
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=40} fInfo Text.empty)
-                `shouldBe` 1
-        it "shall show the status line on the page of an empty text." $
-            (paginate ScreenDimensions {screenRows=(7+2), screenColumns=120} fInfo Text.empty)
-                `shouldSatisfy` (\pages -> length pages == 1 && all (contains "page: 1 of 1") pages)
+            rowCount (mkFile ScreenDimensions {screenRows=9, screenColumns=0} fInfo sampleText)
+                `shouldBe` 35
+        it "shall count the source lines." $
+            lineCount (mkFile ScreenDimensions {screenRows=9, screenColumns=4} fInfo sampleText)
+                `shouldBe` 7
+        it "shall start at the first row." $
+            topRow (mkFile ScreenDimensions {screenRows=9, screenColumns=40} fInfo sampleText)
+                `shouldBe` 0
+    describe "renderScreen" $ do
+        let screen = ScreenDimensions {screenRows=(5+2), screenColumns=120}
+        it "shall show the page height in rows plus the status line." $
+            length (Text.lines (renderScreen (mkFile screen fInfo numberedText)))
+                `shouldBe` 6
+        it "shall pad a short text to the page height." $
+            length (Text.lines (renderScreen (mkFile screen fInfo (Text.pack "one\ntwo"))))
+                `shouldBe` 6
+        it "shall show the rows from the top row on." $
+            take 2 (Text.lines (renderScreen (scrollBy 3 (mkFile screen fInfo numberedText))))
+                `shouldBe` map Text.pack ["4", "5"]
+        it "shall show the lines on the screen in the status line." $
+            renderScreen (scrollBy 3 (mkFile screen fInfo numberedText))
+                `shouldSatisfy` contains "lines: 4-8 of 100"
+        it "shall show the status line for an empty text." $
+            renderScreen (mkFile screen fInfo Text.empty)
+                `shouldSatisfy` contains "lines: 0 of 0"
+        it "shall show one row on a terminal with 2 rows or less." $
+            length (Text.lines (renderScreen (mkFile screen {screenRows=2} fInfo numberedText)))
+                `shouldBe` 2
+    describe "scrollBy" $ do
+        -- 7 screen rows give 5 text rows, so the last screen starts at row 95.
+        let numbered = mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo numberedText
+        it "shall scroll forward by the given number of rows." $
+            topRow (scrollBy 1 numbered) `shouldBe` 1
+        it "shall scroll back by a negative number of rows." $
+            topRow (scrollBy (-2) (scrollBy 10 numbered)) `shouldBe` 8
+        it "shall not scroll before the first row." $
+            topRow (scrollBy (-1) numbered) `shouldBe` 0
+        it "shall not scroll beyond the last screen." $
+            topRow (scrollBy 1000 numbered) `shouldBe` 95
+        it "shall not scroll a text shorter than the screen." $
+            topRow (scrollBy 1 (mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo (Text.pack "a\nb")))
+                `shouldBe` 0
+    describe "scrollTop" $ do
+        it "shall scroll the top-level file only." $
+            (map topRow $ NonEmpty.toList $ getFileStack $ scrollTop 2 (stack 0))
+                `shouldBe` [2, 0]
     describe "decodeText" $ do
         it "shall decode valid UTF-8." $
             decodeText (BS.pack [0x63, 0x61, 0x66, 0xC3, 0xA9])
@@ -76,32 +107,49 @@ specHCat = do
         it "shall replace invalid UTF-8 bytes instead of failing." $
             decodeText (BS.pack [0x63, 0x61, 0x66, 0xE9])
                 `shouldBe` Text.pack "caf\65533"
-    describe "groupsOf" $ do
-        it "shall split a list into groups of the given size." $
-            groupsOf 2 [1, 2, 3, 4, 5 :: Int] `shouldBe` [[1, 2], [3, 4], [5]]
-        it "shall treat a group size below 1 as 1." $
-            groupsOf 0 [1, 2, 3 :: Int] `shouldBe` [[1], [2], [3]]
     describe "formatFileInfo" $ do
         -- Consider reverseVideo and resetVideo sequence (4 chars) at start resp. end of text!
         it "shall not truncate statusline if screen is wide enough." $
-            (formatFileInfo fInfo 120 1 1) `shouldNotSatisfy`
+            (formatFileInfo fInfo 120 1 (Just (1, 1))) `shouldNotSatisfy`
                 (contains "...")
         it "shall truncate statusline if screen is not wide enough." $
-            (formatFileInfo fInfo 20 1 1) `shouldSatisfy`
+            (formatFileInfo fInfo 20 1 (Just (1, 1))) `shouldSatisfy`
                 (contains "...")
-        it "shall insert the page and number of pages." $
-            (Text.take 7 $ Text.takeEnd (7 + 4) $ formatFileInfo fInfo 120 23 1)
-                `shouldBe` (Text.pack "1 of 23")
+        it "shall insert the lines shown and the number of lines." $
+            (formatFileInfo fInfo 120 23 (Just (1, 5)))
+                `shouldSatisfy` contains "lines: 1-5 of 23"
         it "shall truncate a statusline with wide characters to the screen width." $
             -- strip the reverse video and reset sequences (4 characters each)
             (textWidth $ Text.drop 4 $ Text.dropEnd 4 $
-                formatFileInfo fInfo {filePath = replicate 30 '\x65E5'} 40 1 1)
+                formatFileInfo fInfo {filePath = replicate 30 '\x65E5'} 40 1 (Just (1, 1)))
                 `shouldSatisfy` (<= 40)
+        -- the fields of fInfo with "lines: 1-5 of 23" need 68 columns (with the gap of 3),
+        -- the status line fills the width except the last column
+        it "shall fill the screen width except the last column." $
+            (statusText $ formatFileInfo fInfo 120 23 (Just (1, 5)))
+                `shouldBe` padded 120 "myFile.txt | r-- | 42 bytes | 2022-04-21 02:00:00" "lines: 1-5 of 23"
+        it "shall shorten a long path from the left and keep all fields." $
+            (statusText $ formatFileInfo fInfo {filePath = longPath} 120 23 (Just (1, 5)))
+                `shouldSatisfy` (\line -> textWidth line == 119
+                                    && Text.isPrefixOf (Text.pack "...") line
+                                    && all (`contains` line) ["dddd/myFile.txt", "2022-04-21 02:00:00", "lines: 1-5 of 23"])
+        it "shall show all fields on 80 columns for a short path." $
+            (statusText $ formatFileInfo fInfo 80 100 (Just (91, 100)))
+                `shouldBe` padded 80 "myFile.txt | r-- | 42 bytes | 2022-04-21 02:00:00" "lines: 91-100 of 100"
+        it "shall leave out the modification time before cutting the line numbers." $
+            (statusText $ formatFileInfo fInfo 60 23 (Just (1, 5)))
+                `shouldBe` padded 60 "myFile.txt | r-- | 42 bytes" "lines: 1-5 of 23"
+        it "shall leave out the permissions if the screen is narrower." $
+            (statusText $ formatFileInfo fInfo 42 23 (Just (1, 5)))
+                `shouldBe` padded 42 "myFile.txt | 42 bytes" "lines: 1-5 of 23"
+        it "shall keep the file name when shortening the path." $
+            (statusText $ formatFileInfo fInfo {filePath = longPath} 45 23 (Just (1, 5)))
+                `shouldBe` padded 45 ".../myFile.txt | 42 bytes" "lines: 1-5 of 23"
         it "shall contain the file path." $
-            (formatFileInfo fInfo 120 23 1) `shouldSatisfy`
+            (formatFileInfo fInfo 120 23 (Just (1, 5))) `shouldSatisfy`
                 (contains $ filePath fInfo)
         it "shall contain the file size." $
-            (formatFileInfo fInfo 120 23 1) `shouldSatisfy`
+            (formatFileInfo fInfo 120 23 (Just (1, 5))) `shouldSatisfy`
                 (contains $ show $ fileSize fInfo)
     describe "wordWrap" $ do
         it "shall wrap the line at the last possible word." $
@@ -119,34 +167,6 @@ specHCat = do
         it "shall treat a line length below 1 as 1." $
             wordWrap 0 (Text.pack "abc")
                 `shouldBe` map Text.pack ["a", "b", "c"]
-    describe "incCurrentPage" $ do
-        it "shall do nothing if page is already last page." $
-            (currentPage (incCurrentPage (pagesFile 1 [Text.pack "T1", Text.pack "T2"])))
-                `shouldBe` 1
-        it "shall increment the page number if page is not already last page." $
-            (currentPage (incCurrentPage (pagesFile 0 [Text.pack "T1", Text.pack "T2"])))
-                `shouldBe` 1
-    describe "decCurrentPage" $ do
-        it "shall do nothing if page is already first page." $
-            (currentPage (decCurrentPage (pagesFile 0 [Text.pack "T1", Text.pack "T2"])))
-                `shouldBe` 0
-        it "shall decrement the page number if page is not already first page." $
-            (currentPage (decCurrentPage (pagesFile 1 [Text.pack "T1", Text.pack "T2"])))
-                `shouldBe` 0
-    describe "incPage" $ do
-        it "shall increment the page number of the top-level record." $
-            (currentPage $ topFile $ incPage (stack 0)) `shouldBe` 1
-    describe "decPage" $ do
-        it "shall decrement the page number of the top--level record" $
-            (currentPage $ topFile $ decPage (stack 2)) `shouldBe` 1
-    describe "getText" $ do
-        it "shall return the text of the top-level record." $
-            (take 1 (getText (stack 0))) `shouldBe` [Text.pack "The first line."]
-        it "shall return all lines of the text." $
-            (length (getText (stack 0))) `shouldBe` 3
-    describe "getPageNumber" $ do
-        it "shall return the current page of the top-level record." $
-            (getPageNumber (stack 21)) `shouldBe` 21
     describe "charWidth" $ do
         it "shall give 1 column for ASCII letters." $
             charWidth 'a' `shouldBe` 1
@@ -170,29 +190,32 @@ specHCat = do
             wordWrap 1 (Text.pack "\x65E5\x672C") `shouldBe` map Text.pack ["\x65E5", "\x672C"]
         it "shall keep combining marks with their base character." $
             wordWrap 1 (Text.pack "e\x0301") `shouldBe` [Text.pack "e\x0301"]
-    describe "paginate with tabs" $ do
+    describe "mkFile with tabs" $ do
         it "shall count tabs as spaces up to the next tab stop when wrapping." $
             -- "\tline" takes 12 columns, so each line wraps into 2 rows on a 10 column screen.
-            (length $ paginate ScreenDimensions {screenRows=(7+2), screenColumns=10} fInfo
+            rowCount (mkFile ScreenDimensions {screenRows=9, screenColumns=10} fInfo
                 (Text.unlines (replicate 7 (Text.pack "\tline"))))
-                `shouldBe` 2
+                `shouldBe` 14
     describe "repaginate" $ do
-        -- 30 rows give 28 text rows per page, 10 rows give 8.
-        let onPage n f = f { currentPage = n }
-            numbered = mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo numberedText
-        it "shall keep the top line of the page when the screen gets smaller." $
-            topRow (repaginate ScreenDimensions {screenRows=10, screenColumns=80} (onPage 2 numbered))
+        -- 30 rows give 28 text rows per screen, 10 rows give 8.
+        let numbered = mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo numberedText
+        it "shall keep the top line when the screen gets smaller." $
+            firstRow (repaginate ScreenDimensions {screenRows=10, screenColumns=80} (scrollBy 56 numbered))
                 `shouldBe` Text.pack "57"
-        it "shall show the page containing the old top line when the screen gets larger." $
-            topRow (repaginate ScreenDimensions {screenRows=60, screenColumns=80} (onPage 3 numbered))
+        it "shall keep the top line when the screen gets larger." $
+            firstRow (repaginate ScreenDimensions {screenRows=40, screenColumns=80} (scrollBy 58 numbered))
                 `shouldBe` Text.pack "59"
-        it "shall not go beyond the last page." $
-            currentPage (repaginate ScreenDimensions {screenRows=200, screenColumns=80} (onPage 3 numbered))
+        it "shall not scroll beyond the last screen." $
+            topRow (repaginate ScreenDimensions {screenRows=200, screenColumns=80} (scrollBy 50 numbered))
                 `shouldBe` 0
         it "shall keep the top line when the lines wrap differently." $
-            topRow (repaginate ScreenDimensions {screenRows=30, screenColumns=10}
-                       (onPage 1 (mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo wrappingText)))
+            firstRow (repaginate ScreenDimensions {screenRows=30, screenColumns=10}
+                       (scrollBy 28 (mkFile ScreenDimensions {screenRows=30, screenColumns=80} fInfo wrappingText)))
                 `shouldBe` Text.pack "line 29"
+        it "shall show a wrapped top line from its first row." $
+            firstRow (repaginate ScreenDimensions {screenRows=30, screenColumns=10}
+                       (scrollBy 1 (mkFile ScreenDimensions {screenRows=30, screenColumns=10} fInfo wrappingText)))
+                `shouldBe` Text.pack "line 1"
         it "shall remember the new screen size." $
             renderedFor (repaginate ScreenDimensions {screenRows=10, screenColumns=40} numbered)
                 `shouldBe` ScreenDimensions {screenRows=10, screenColumns=40}
@@ -203,38 +226,29 @@ specHCat = do
                 `shouldBe` replicate 2 ScreenDimensions {screenRows=10, screenColumns=40}
     describe "addFile" $ do
         it "shall put the new file on top of the stack." $
-            (getText $ addFile (pagesFile 0 [Text.pack "New."]) (stack 0)) `shouldBe` [Text.pack "New."]
+            (firstRow $ topFile $ addFile (textFile (Text.pack "New.")) (stack 0)) `shouldBe` Text.pack "New."
         it "shall increase the stack size by one." $
-            (stackSize $ addFile (pagesFile 0 [Text.pack "New."]) (stack 0)) `shouldBe` 3
+            (stackSize $ addFile (textFile (Text.pack "New.")) (stack 0)) `shouldBe` 3
     describe "dropFile" $ do
         it "shall remove the top-level file." $
-            (getText <$> dropFile (stack 0)) `shouldBe` Just (map Text.pack ["A first line.", "A second sentence spans", "lines 2 and 3."])
+            (firstRow . topFile <$> dropFile (stack 0)) `shouldBe` Just (Text.pack "A first line.")
         it "shall return Nothing when dropping the last file." $
             (stackSize <$> (dropFile (stack 0) >>= dropFile)) `shouldBe` Nothing
 
 
 -- |
--- Provide a sample file stack.
--- Initialize the page number of the top-level record with given value.
+-- Provide a sample file stack of two files, both rendered for 25 x 80.
+-- Scroll the top-level file to the given row.
 stack :: Int -> FileStack
-stack page = FileStack (
-          pagesFile page [ Text.pack "The first line."
-                         , Text.pack "The second sentence spans"
-                         , Text.pack "lines 2 and 3."]
-       :| [
-          pagesFile 2 [ Text.pack "A first line."
-                      , Text.pack "A second sentence spans"
-                      , Text.pack "lines 2 and 3."]])
+stack row = FileStack (
+          scrollBy row (textFile (Text.unlines (map (Text.pack . ("The line " ++) . show) [1 .. 50 :: Int])))
+       :| [ textFile (Text.pack "A first line.\nA second line.") ])
 
 
 -- |
--- A File with the given current page and pre-rendered pages.
--- Its source is empty; use mkFile for files that are paginated from a text.
-pagesFile :: Int -> [Text.Text] -> File
-pagesFile page pages = File { currentPage = page
-                            , text = pages
-                            , fileSource = FileSource fInfo Text.empty
-                            , renderedFor = ScreenDimensions 25 80 }
+-- A File with the given text, rendered for 25 x 80.
+textFile :: Text.Text -> File
+textFile = mkFile (ScreenDimensions 25 80) fInfo
 
 
 -- |
@@ -251,11 +265,31 @@ wrappingText = Text.unlines [ Text.pack ("line " ++ show n ++ " abcdefghij") | n
 
 
 -- |
--- The first row of the current page of a File.
-topRow :: File -> Text.Text
-topRow f = case Text.lines (text f !! currentPage f) of
-    (row : _) -> row
+-- The row shown at the top of the screen of a File.
+firstRow :: File -> Text.Text
+firstRow f = case visibleRows f of
+    (row : _) -> rowText row
     []        -> Text.empty
+
+-- |
+-- A path with long directory names, ending in the file name "myFile.txt".
+longPath :: FilePath
+longPath = "/home/user/" ++ replicate 60 'd' ++ "/myFile.txt"
+
+
+-- |
+-- A status line without the reverse video and reset sequences (4 characters each).
+statusText :: Text.Text -> Text.Text
+statusText = Text.drop 4 . Text.dropEnd 4
+
+
+-- |
+-- A status line for the given screen width: the fields on the left,
+-- the line numbers at the right end, one column before the screen edge.
+padded :: Int -> String -> String -> Text.Text
+padded width left right =
+    Text.pack (left ++ replicate (width - 1 - length left - length right) ' ' ++ right)
+
 
 -- |
 -- Checks whether string is contained in text.

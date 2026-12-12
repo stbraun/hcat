@@ -31,19 +31,19 @@ Flow of `runHCat`:
 1. `parseArgs` (pure, tested) turns the arguments into a `Command`: `--help`, `--version`, or one file to view. Argument errors exit with code 2; `viewFile` reports unreadable files and exits with code 1. The version comes from the generated `Paths_hcat` module. `usageText` and `keysText` are shared by `--help` and the in-pager help screen.
 2. The file is read as bytes and decoded with `decodeText` (lenient UTF-8, invalid bytes become U+FFFD).
 3. `getTerminalSize` asks `tput` for the size (25 × 80 fallback on other OSes).
-4. `paginate` turns the text into fully rendered pages: lines are wrapped with `wordWrap`, grouped with `groupsOf`, padded to the screen height, and each page gets its own status line from `formatFileInfo` (ANSI reverse video, truncated to the width).
+4. `mkFile` wraps the text into screen rows (`renderRows`: each `Row` carries the number of its source line). `renderScreen` draws the rows from `topRow` on, padded to the page height (`pageRows`), plus the status line from `formatFileInfo` (ANSI reverse video, padded to one column less than the screen width, with the source lines on screen at the right end; the spare column keeps a misjudged `charWidth` from wrapping the bar). When the status line is too wide, `formatFileInfo` keeps the line numbers: it shortens the path from the left (down to `.../filename`), then leaves out the time, the permissions and the size, and only then cuts the line off with `...`.
 5. `withRawInput` switches stdin to unbuffered, no-echo mode and restores it afterwards (also on exceptions). Inside it, `showPages` is the event loop: it reads `Event`s from a `Chan`, fed by a key-reader thread (`withKeyReader`) and a SIGWINCH handler (`withResizeEvents`, via the `unix` package).
 
 The key-reader thread holds the lock on stdin while it waits for a key, so it must be stopped (`killThread`, done by `withKeyReader`'s `bracket`) before `withRawInput` restores the settings; otherwise quitting deadlocks.
 
-Navigation state is a `FileStack`, a `NonEmpty File`, where each `File` holds its pre-rendered pages, its current page index, its source text and the screen size it was rendered for. On a resize, `resizeStack` re-renders every file; `repaginate` picks the new page that contains the source line that was at the top of the old page. The help screen is pushed onto the stack as another `File` (`createHelp`, paginated when requested). Commands from `getContinue`:
+Navigation state is a `FileStack`, a `NonEmpty File`, where each `File` holds its wrapped rows, the index of the top row on screen, its source text and the screen size it was rendered for. Paging and line scrolling both go through `scrollBy`, which keeps `topRow` between 0 and `maxTopRow` (the last screen is full, like `less`); moves that change nothing beep. On a resize, `resizeStack` re-renders every file; `repaginate` puts the first row of the source line that was at the top back at the top. Arrow keys arrive as `ESC [ A`/`ESC O A` (up) and `B` (down); `getContinue` waits 50 ms after `ESC` for the rest of the sequence. The help screen is pushed onto the stack as another `File` (`createHelp`, rendered when requested). Commands from `getContinue`:
 
 - `Cancel` (`q`) drops the top file; `dropFile` returns `Nothing` after the last one, which ends the loop.
 - `Quit` (Ctrl-D, which arrives as `'\EOT'` in raw mode, or end of input) ends the loop immediately.
 
-Invariants that the code and tests rely on: `paginate` always returns at least one page (empty input gives one empty page), and `groupsOf` / `wordWrap` treat sizes below 1 as 1 so tiny terminals cannot cause infinite loops.
+Invariants that the code and tests rely on: every source line gives at least one row, `pageRows` is at least 1, and `wordWrap` treats sizes below 1 as 1 so tiny terminals cannot cause infinite loops. An empty text has no rows and shows an empty screen with `lines: 0 of 0`.
 
-Widths are display columns, not characters: `charWidth` (a built-in approximation of wcwidth: 0 for combining/format/control, 2 for CJK and most emoji) is used for wrapping and for truncating the status line. Source lines go through `wrapLine` (tab expansion to 8-column stops, then `wordWrap`); `paginate` and `repaginate` must both use it so their row counts agree.
+Widths are display columns, not characters: `charWidth` (a built-in approximation of wcwidth: 0 for combining/format/control, 2 for CJK and most emoji) is used for wrapping and for truncating the status line. Source lines go through `wrapLine` (tab expansion to 8-column stops, then `wordWrap`), via `renderRows`.
 
 ## Git workflow
 

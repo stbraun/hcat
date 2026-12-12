@@ -2,7 +2,7 @@
 
 A small terminal pager written in Haskell. hcat shows a text file one screen at a
 time, wraps long lines at word boundaries, and shows a status line with the file
-name, permissions, size, modification time and current page.
+name, permissions, size, modification time and the lines on the screen.
 
 ## Requirements
 
@@ -49,11 +49,14 @@ UTF-8 are shown as `�`.
 |----------------|----------------------------------------|
 | `space` or `n` | next page                              |
 | `p`            | previous page                          |
+| `j`, `enter` or `↓` | next line                         |
+| `k` or `↑`     | previous line                          |
 | `h`            | show help                              |
 | `q`            | close the current screen (help or file) |
 | `Ctrl-D`       | quit hcat                              |
 
-On the first or last page, moving further beeps. hcat also quits when its input ends.
+At the top or the end of the file, moving further beeps. The last screen is always full, so
+the end of the file is at the bottom of the screen. hcat also quits when its input ends.
 
 ## License
 

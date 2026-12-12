@@ -14,7 +14,7 @@ synopsis:            A small terminal pager
 category:            Console
 description:         hcat shows a text file one screen at a time, wraps long lines at
                      word boundaries and shows a status line with the file name,
-                     permissions, size, modification time and current page.
+                     permissions, size, modification time and the lines on the screen.
                      See the README at <https://github.com/stbraun/hcat#readme>.
 
 dependencies:

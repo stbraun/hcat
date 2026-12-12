@@ -2,6 +2,16 @@
 
 ## Unreleased changes
 
+- Scroll by line with `j`, `enter` or the down arrow, and back with `k` or the up arrow.
+- The status line shows the source lines on the screen (`lines: 12-34 of 120`)
+  instead of the page number.
+- The status line is shorter (`notes.txt | rw- | 1234 bytes | 2026-12-12 10:00:00`) and fills
+  the window width, with the line numbers at the right end.
+  On narrow screens the line numbers stay visible: the path is shortened from the
+  left first, then the modification time, permissions and size are left out.
+- The last page is always full: paging forward stops when the end of the file
+  reaches the bottom of the screen.
+
 ## 0.2.0.0 — 2026-12-11
 
 - Added `-h`/`--help` and `-V`/`--version` options; `--` ends the options.

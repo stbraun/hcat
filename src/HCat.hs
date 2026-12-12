@@ -1,7 +1,7 @@
 -- |
 -- This module provides a pager or cat utility.
 -- The text is broken into pages based on the terminal size.
--- Forward and backward scrolling are supported.
+-- Forward and backward scrolling by page and by line are supported.
 
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -38,15 +38,25 @@ import qualified Text.Printf as Printf
 
 
 -- |
--- File represents a text, its pages rendered for the current terminal size
--- and its current page counter.
--- The source is kept so the pages can be rendered again when the terminal is resized.
+-- File represents a text wrapped into screen rows for the current terminal size,
+-- and the row shown at the top of the screen.
+-- The source is kept so the rows can be rendered again when the terminal is resized.
 data File = File {
-    currentPage :: Int,
-    text        :: [Text.Text],
+    topRow      :: Int,               -- ^ index of the row shown at the top of the screen
+    rows        :: [Row],             -- ^ the text wrapped into screen rows
+    rowCount    :: Int,               -- ^ number of rows
+    lineCount   :: Int,               -- ^ number of source lines
     fileSource  :: FileSource,
-    renderedFor :: ScreenDimensions   -- ^ screen size the pages were rendered for
+    renderedFor :: ScreenDimensions   -- ^ screen size the rows were rendered for
 } deriving Show
+
+
+-- |
+-- A screen row and the number (from 1) of the source line it belongs to.
+data Row = Row {
+    rowLine :: Int,
+    rowText :: Text.Text
+} deriving (Eq, Show)
 
 
 -- |
@@ -58,31 +68,60 @@ data FileSource = FileSource {
 
 
 -- |
--- Create a File showing its first page, rendered for the given screen size.
+-- Create a File showing its first row, rendered for the given screen size.
 mkFile :: ScreenDimensions -> FileInfo -> Text.Text -> File
-mkFile dims finfo contents =
-    File 0 (paginate dims finfo contents) (FileSource finfo contents) dims
+mkFile dims finfo contents = File {
+        topRow = 0,
+        rows = rendered,
+        rowCount = length rendered,
+        lineCount = length sourceLines,
+        fileSource = FileSource finfo contents,
+        renderedFor = dims
+    }
+    where
+        sourceLines = Text.lines contents
+        rendered = renderRows (screenColumns dims) sourceLines
 
 
 -- |
--- Render the pages of a File again for a new screen size.
--- The new current page is the one containing the source line
--- that was at the top of the old current page, so the view keeps its place.
+-- Wrap source lines into screen rows of the given width, numbering the lines from 1.
+-- Every source line gives at least one row.
+renderRows :: Int -> [Text.Text] -> [Row]
+renderRows cols sourceLines =
+    [ Row n row | (n, line) <- zip [1 ..] sourceLines, row <- wrapLine cols line ]
+
+
+-- |
+-- Render the rows of a File again for a new screen size.
+-- The new top row is the first row of the source line
+-- that was at the top of the screen, so the view keeps its place.
 repaginate :: ScreenDimensions -> File -> File
-repaginate newDims f =
-    f { currentPage = newPage, text = newPages, renderedFor = newDims }
+repaginate newDims f = scrollBy 0 resized { topRow = newTop }
     where
         FileSource finfo contents = fileSource f
-        oldDims = renderedFor f
-        newPages = paginate newDims finfo contents
-        sourceLines = Text.lines contents
-        -- number of screen rows each source line takes after wrapping
-        rowCounts dims = map (length . wrapLine (screenColumns dims)) sourceLines
-        oldTopRow = currentPage f * pageRows oldDims
-        -- source line containing the old top row: count the lines ending at or before it
-        topLine = length $ takeWhile (<= oldTopRow) $ scanl1 (+) (rowCounts oldDims)
-        newTopRow = sum $ take topLine (rowCounts newDims)
-        newPage = min (length newPages - 1) (newTopRow `div` pageRows newDims)
+        resized = mkFile newDims finfo contents
+        newTop = case drop (topRow f) (rows f) of
+            (Row topLine _ : _) -> length $ takeWhile ((< topLine) . rowLine) (rows resized)
+            []                  -> 0
+
+
+-- |
+-- The largest top row: the last screen shows the last rows of the text.
+maxTopRow :: File -> Int
+maxTopRow f = max 0 (rowCount f - pageRows (renderedFor f))
+
+
+-- |
+-- Move the top row by the given number of rows (negative: back),
+-- staying between the first row and 'maxTopRow'.
+scrollBy :: Int -> File -> File
+scrollBy n f = f { topRow = max 0 (min (maxTopRow f) (topRow f + n)) }
+
+
+-- |
+-- The rows shown on the screen.
+visibleRows :: File -> [Row]
+visibleRows f = take (pageRows (renderedFor f)) (drop (topRow f) (rows f))
 
 
 -- |
@@ -123,45 +162,9 @@ modifyTop g (FileStack (f :| rest)) = FileStack (g f :| rest)
 
 
 -- |
--- Increment page counter of given File.
--- If page is already on the last page just leave it.
-incCurrentPage :: File -> File
-incCurrentPage f
-    | currentPage f == length (text f) - 1 = f
-    | otherwise = f { currentPage = currentPage f + 1 }
-
-
--- |
--- Decrement page counter of given File.
--- If page counter is zero just leave it.
-decCurrentPage :: File -> File
-decCurrentPage f
-    | currentPage f == 0 = f
-    | otherwise = f { currentPage = currentPage f - 1 }
-
-
--- |
--- Increment page number of top-level record.
-incPage :: FileStack -> FileStack
-incPage = modifyTop incCurrentPage
-
-
--- |
--- Decrement page number of top-level record.
-decPage :: FileStack -> FileStack
-decPage = modifyTop decCurrentPage
-
-
--- |
--- Get the current page number of the top-level record.
-getPageNumber :: FileStack -> Int
-getPageNumber = currentPage . topFile
-
-
--- |
--- Get the text of the top-level record.
-getText :: FileStack -> [Text.Text]
-getText = text . topFile
+-- Scroll the top-level file by the given number of rows, see 'scrollBy'.
+scrollTop :: Int -> FileStack -> FileStack
+scrollTop n = modifyTop (scrollBy n)
 
 
 -- |
@@ -346,6 +349,10 @@ keysText = unlines
     [ "Keys:"
     , "  space, n   next page"
     , "  p          previous page"
+    , "  j, enter, down arrow"
+    , "             next line"
+    , "  k, up arrow"
+    , "             previous line"
     , "  h          show this help"
     , "  q          close the current screen (help or file)"
     , "  Ctrl-D     quit hcat"
@@ -376,7 +383,9 @@ versionText = "hcat " ++ showVersion Paths_hcat.version
 -- |
 -- The commands supported by the pager.
 -- Cancel closes the current file, Quit ends the pager.
-data ContinueCancel = Help | Previous | Continue | Cancel | Quit deriving (Eq, Show)
+data ContinueCancel
+    = Help | PreviousPage | NextPage | PreviousLine | NextLine | Cancel | Quit
+    deriving (Eq, Show)
 
 
 -- | Clear terminal.
@@ -409,12 +418,28 @@ getContinue = do
         c <- hGetChar stdin
         case c of
           'h' -> return Help
-          ' ' -> return Continue
-          'n' -> return Continue
-          'p' -> return Previous
+          ' ' -> return NextPage
+          'n' -> return NextPage
+          'p' -> return PreviousPage
+          'j' -> return NextLine
+          '\n' -> return NextLine
+          'k' -> return PreviousLine
           'q' -> return Cancel
           '\EOT' -> return Quit  -- Ctrl-D; arrives as a plain character in unbuffered mode
+          '\ESC' -> readEscape
           _   -> getContinue
+      -- Arrow keys send ESC [ A or ESC O A (up) and ESC [ B or ESC O B (down).
+      -- A lone ESC, or one followed by another sequence, is ignored.
+      readEscape = do
+        sequenceFollows <- hWaitForInput stdin 50
+        if not sequenceFollows then getContinue else do
+          c1 <- hGetChar stdin
+          if c1 `notElem` ['[', 'O'] then getContinue else do
+            c2 <- hGetChar stdin
+            case c2 of
+              'A' -> return PreviousLine
+              'B' -> return NextLine
+              _   -> getContinue
 
 
 -- |
@@ -441,15 +466,17 @@ createHelp termSize currentTime stack =
           , fileExecutable = False }
 
 
--- | Show and navigate pages.
--- Draws the current page, then waits for the next key or resize event.
+-- | Show and navigate the top-level file.
+-- Draws the current screen, then waits for the next key or resize event.
 showPages :: Chan Event -> FileStack -> IO ()
 showPages events stack = do
         clearScreen
-        TextIO.putStrLn $ pages !! page
+        TextIO.putStrLn $ renderScreen current
         waitForEvent
         where
             continue = showPages events
+            current = topFile stack
+            pageSize = pageRows (renderedFor current)
             waitForEvent = do
                 event <- readChan events
                 case event of
@@ -464,36 +491,20 @@ showPages events stack = do
                         screenDims <- getTerminalSize
                         currentTime <- Clock.getCurrentTime
                         continue $ createHelp screenDims currentTime stack
-                    Previous -> if isFirstPage
-                                then beep >> continue stack
-                                else continue (decPage stack)
-                    Continue -> if isLastPage
-                                then beep >> continue stack
-                                else continue (incPage stack)
+                    PreviousPage -> scroll (negate pageSize)
+                    NextPage     -> scroll pageSize
+                    PreviousLine -> scroll (-1)
+                    NextLine     -> scroll 1
                     Cancel  -> maybe (return ()) continue (dropFile stack)
                     Quit    -> return ()
+            -- scroll, or beep if already at the first or last row
+            scroll n =
+                let moved = scrollTop n stack
+                in if topRow (topFile moved) == topRow current
+                    then beep >> continue stack
+                    else continue moved
             beep :: IO ()
             beep = putStr "\a"
-            page :: Int
-            page = getPageNumber stack
-            pages :: [Text.Text]
-            pages = getText stack
-            isFirstPage :: Bool
-            isFirstPage = page == 0
-            isLastPage :: Bool
-            isLastPage = page + 1 == (length pages)
-
-
--- |
--- Group text into pages.
--- A group size below 1 is treated as 1, otherwise the recursion would never terminate.
-groupsOf :: Int -> [a] -> [[a]]
-groupsOf _ [] = []
-groupsOf n elems
-    | n < 1 = groupsOf 1 elems
-groupsOf n elems =
-    let (hd, tl) = splitAt n elems
-    in hd : groupsOf n tl
 
 
 -- |
@@ -546,6 +557,14 @@ splitAtWidth columns line = Text.splitAt fitting line
 
 
 -- |
+-- The longest end of a text that fits into the given number of columns.
+takeEndWidth :: Int -> Text.Text -> Text.Text
+takeEndWidth columns line = Text.drop (Text.length line - fitting) line
+    where
+        fitting = length $ takeWhile (<= columns) $ scanl1 (+) $ map charWidth $ reverse $ Text.unpack line
+
+
+-- |
 -- Number of columns between tab stops.
 tabWidth :: Int
 tabWidth = 8
@@ -567,7 +586,7 @@ expandTabs line
 
 -- |
 -- Turn a source line into the screen rows it takes: expand tabs, then wrap.
--- Pagination and 'repaginate' must both use this, so their row counts agree.
+-- 'renderRows' uses this for every source line.
 wrapLine :: Int -> Text.Text -> [Text.Text]
 wrapLine columns = wordWrap columns . expandTabs
 
@@ -613,25 +632,21 @@ pageRows dims = max 1 (screenRows dims - 2)
 
 
 -- |
--- Perform pagination of the text and add status line.
--- Take care of wrapping lines longer than the width of the terminal.
-paginate :: ScreenDimensions -> FileInfo -> Text.Text -> [Text.Text]
-paginate (ScreenDimensions rows cols) finfo text =
-    let
-        rows' = pageRows (ScreenDimensions rows cols)
-        wrappedLines = concatMap (wrapLine cols) (Text.lines text)
-        -- an empty text still gets one (empty) page, so there is always a page to show
-        pageGroups = case groupsOf rows' wrappedLines of
-            []     -> [[]]
-            groups -> groups
-        pages = map (Text.unlines . padTo rows') pageGroups
-        pageCount = length pages
-        statusLines = map (formatFileInfo finfo cols pageCount) [1..pageCount]
-    in zipWith (<>) pages statusLines
+-- Render the screen of a File: its visible rows, padded to the page height,
+-- and the status line.
+renderScreen :: File -> Text.Text
+renderScreen f =
+    Text.unlines (padTo (pageRows dims) (map rowText visible))
+        <> formatFileInfo finfo (screenColumns dims) (lineCount f) shownLines
     where
+        dims = renderedFor f
+        finfo = sourceInfo (fileSource f)
+        visible = visibleRows f
+        shownLines = case visible of
+            [] -> Nothing
+            (r : _) -> Just (rowLine r, rowLine (last visible))
         padTo :: Int -> [Text.Text] -> [Text.Text]
-        padTo lineCount rowsToPad =
-            take lineCount $ rowsToPad <> repeat ""
+        padTo n rowsToPad = take n $ rowsToPad <> repeat ""
 
 
 -- |
@@ -684,35 +699,72 @@ fileInfo filePath = do
 
 
 -- |
--- Format the status line for the given screen width, total number of pages
--- and current page, in reverse video:
+-- The least number of spaces between the line numbers and the other fields of the status line.
+statusGap :: Int
+statusGap = 3
+
+
+-- |
+-- Format the status line for the given screen width, total number of source lines
+-- and the first and last source line on the screen (Nothing if none is shown),
+-- in reverse video:
 --
--- > path | permissions: rw- | 1234 bytes | modified: 2026-01-31 12:00:00 | page: 1 of 2
+-- > path | rw- | 1234 bytes | 2026-01-31 12:00:00          lines: 1-23 of 120
 --
--- If the line is wider than the screen, it is cut off and ends with "...".
-formatFileInfo :: FileInfo -> Int -> Int -> Int -> Text.Text
-formatFileInfo FileInfo{..} maxWidth totalPages currentPage =
-    let
-        statusLine = Text.pack $
-            Printf.printf
-                "%s | permissions: %s | %d bytes | modified: %s | page: %d of %d"
-                filePath
-                permissionString
-                fileSize
-                timestamp
-                currentPage
-                totalPages
-        permissionString = [ if fileReadable then 'r' else '-',
-                             if fileWriteable then 'w' else '-',
-                             if fileExecutable then 'x' else '-' ]
-        timestamp = TimeFormat.formatTime TimeFormat.defaultTimeLocale "%F %T" fileMTime
-    in invertText (truncateStatus statusLine)
+-- with the permissions (read, write, execute) and the modification time.
+-- The line fills the screen width except the last column, so a terminal that measures
+-- a character wider than 'charWidth' does still not wrap it; the line numbers are
+-- at its right end, at least 'statusGap' columns after the other fields.
+--
+-- If the line is wider than the screen, the line numbers are kept and the rest gives way:
+-- first the path is shortened from the left (to "...", keeping at least the file name),
+-- then the modification time, the permissions and the size are left out in turn.
+-- Only if the file name and the line numbers alone do not fit,
+-- the line is cut off and ends with "...".
+formatFileInfo :: FileInfo -> Int -> Int -> Maybe (Int, Int) -> Text.Text
+formatFileInfo FileInfo{..} maxWidth totalLines shownLines =
+    invertText $ case [ line | Just line <- map fitPath fieldChoices ] of
+        (line : _) -> line
+        []         -> cutOff (statusLine minimalPath [])
     where
         invertText inputStr =
             Text.pack reverseVideo <> inputStr <> Text.pack resetVideo
-        truncateStatus statusLine
-          | maxWidth <= 3 = ""
-          | textWidth statusLine > maxWidth =
-                fst (splitAtWidth (maxWidth - 3) statusLine) <> "..."
-          | otherwise = statusLine
-
+        path = Text.pack filePath
+        lineWidth = maxWidth - 1
+        fieldsText p fields = Text.intercalate " | " (p : fields)
+        -- the fields on the left, the line numbers on the right, padded to the line width
+        statusLine p fields =
+            let left = fieldsText p fields
+                gap = max statusGap (lineWidth - textWidth left - textWidth position)
+            in left <> Text.replicate gap " " <> position
+        -- the fields to show, from all to none, leaving out the least useful first
+        fieldChoices = [ [perms, size, modified], [perms, size], [size], [] ]
+        -- the line with these fields and the path as long as fits, if the file name fits
+        fitPath fields
+            | textWidth path <= room = Just (statusLine path fields)
+            | textWidth minimalPath <= room = Just (statusLine (shortenPath room) fields)
+            | otherwise = Nothing
+            where room = lineWidth - textWidth (fieldsText Text.empty fields)
+                                   - statusGap - textWidth position
+        -- the shortest form of the path: the file name, after "..." if it has directories
+        minimalPath = shortenPath 0
+        -- "..." and the end of the path in the given width, but at least the file name
+        shortenPath width
+            | Text.null directories = path
+            | otherwise = ellipsis <> takeEndWidth (max (width - textWidth ellipsis) (textWidth name + 1)) path
+            where (directories, name) = Text.breakOnEnd "/" path
+        cutOff line
+            | lineWidth <= 3 = ""
+            | textWidth line > lineWidth = fst (splitAtWidth (lineWidth - 3) line) <> ellipsis
+            | otherwise = line
+        ellipsis = "..."
+        perms = Text.pack
+                    [ if fileReadable then 'r' else '-',
+                      if fileWriteable then 'w' else '-',
+                      if fileExecutable then 'x' else '-' ]
+        size = Text.pack $ show fileSize ++ " bytes"
+        modified = Text.pack $
+                    TimeFormat.formatTime TimeFormat.defaultTimeLocale "%F %T" fileMTime
+        position = Text.pack $ case shownLines of
+            Nothing -> "lines: 0 of " ++ show totalLines
+            Just (from, to) -> Printf.printf "lines: %d-%d of %d" from to totalLines
