@@ -96,6 +96,57 @@ specHCat = do
         it "shall not scroll a text shorter than the screen." $
             topRow (scrollBy 1 (mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo (Text.pack "a\nb")))
                 `shouldBe` 0
+    describe "jumpToLine" $ do
+        -- 7 screen rows give 5 text rows, so the last screen starts at row 95.
+        let numbered = mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo numberedText
+        it "shall show the given line at the top." $
+            firstRow (jumpToLine 42 (scrollBy 10 numbered)) `shouldBe` Text.pack "42"
+        it "shall go to the first row for line 1." $
+            topRow (jumpToLine 1 (scrollBy 10 numbered)) `shouldBe` 0
+        it "shall not scroll beyond the last screen." $
+            topRow (jumpToLine 99 numbered) `shouldBe` 95
+        it "shall go to the end for lines past the end." $
+            topRow (jumpToLine 1000 numbered) `shouldBe` 95
+        it "shall show a wrapped line from its first row." $
+            firstRow (jumpToLine 3 (mkFile ScreenDimensions {screenRows=30, screenColumns=10} fInfo wrappingText))
+                `shouldBe` Text.pack "line 3"
+    describe "jumpToEnd" $ do
+        it "shall show the last screen." $
+            topRow (jumpToEnd (mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo numberedText))
+                `shouldBe` 95
+        it "shall stay at the first row for a text shorter than the screen." $
+            topRow (jumpToEnd (mkFile ScreenDimensions {screenRows=7, screenColumns=80} fInfo (Text.pack "a\nb")))
+                `shouldBe` 0
+    describe "decodeKey" $ do
+        let decodeKeys = go noPendingKeys
+              where go keys (c : cs) = either (`go` cs) Right (decodeKey keys c)
+                    go keys []       = Left keys
+        it "shall decode single keys." $
+            map (decodeKeys . (: [])) " jkq" `shouldBe` map Right [NextPage, NextLine, PreviousLine, Cancel]
+        it "shall decode G as the end." $
+            decodeKeys "G" `shouldBe` Right GoToEnd
+        it "shall decode gg as the first line." $
+            decodeKeys "gg" `shouldBe` Right (GoToLine 1)
+        it "shall decode a count before G as a line number." $
+            decodeKeys "123G" `shouldBe` Right (GoToLine 123)
+        it "shall decode a count before gg as a line number." $
+            decodeKeys "17gg" `shouldBe` Right (GoToLine 17)
+        it "shall wait for more keys after a count or a g." $
+            decodeKeys "12g" `shouldBe` Left PendingKeys {pendingCount = Just 12, pendingG = True}
+        it "shall drop the count before other keys." $
+            decodeKeys "5jG" `shouldBe` Right NextLine
+        it "shall decode the key after a single g on its own." $
+            decodeKeys "gj" `shouldBe` Right NextLine
+        it "shall drop pending keys on unknown keys." $
+            decodeKeys "5x" `shouldBe` Left noPendingKeys
+        it "shall not start a count with 0." $
+            decodeKeys "0" `shouldBe` Left noPendingKeys
+        it "shall accept 0 inside a count." $
+            decodeKeys "10G" `shouldBe` Right (GoToLine 10)
+        it "shall not overflow on very long counts." $
+            (case decodeKeys (replicate 40 '9' ++ "G") of
+                Right (GoToLine n) -> n > 0
+                _                  -> False) `shouldBe` True
     describe "scrollTop" $ do
         it "shall scroll the top-level file only." $
             (map topRow $ NonEmpty.toList $ getFileStack $ scrollTop 2 (stack 0))

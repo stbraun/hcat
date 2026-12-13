@@ -1,7 +1,8 @@
 -- |
 -- This module provides a pager or cat utility.
 -- The text is broken into pages based on the terminal size.
--- Forward and backward scrolling by page and by line are supported.
+-- Forward and backward scrolling by page and by line,
+-- and jumps to the start, the end or a line number are supported.
 
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -30,6 +31,8 @@ import qualified Control.Exception as Exception
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.Chan (Chan, newChan, readChan, writeChan)
 import Control.Monad (unless)
+import Data.Maybe (fromMaybe, isJust)
+import Text.Read (readMaybe)
 import qualified System.Posix.Signals.Exts as Signals
 import qualified Data.Time.Clock as Clock
 import qualified Data.Time.Format as TimeFormat
@@ -96,13 +99,12 @@ renderRows cols sourceLines =
 -- The new top row is the first row of the source line
 -- that was at the top of the screen, so the view keeps its place.
 repaginate :: ScreenDimensions -> File -> File
-repaginate newDims f = scrollBy 0 resized { topRow = newTop }
+repaginate newDims f = case drop (topRow f) (rows f) of
+    (Row topLine _ : _) -> jumpToLine topLine resized
+    []                  -> resized
     where
         FileSource finfo contents = fileSource f
         resized = mkFile newDims finfo contents
-        newTop = case drop (topRow f) (rows f) of
-            (Row topLine _ : _) -> length $ takeWhile ((< topLine) . rowLine) (rows resized)
-            []                  -> 0
 
 
 -- |
@@ -116,6 +118,19 @@ maxTopRow f = max 0 (rowCount f - pageRows (renderedFor f))
 -- staying between the first row and 'maxTopRow'.
 scrollBy :: Int -> File -> File
 scrollBy n f = f { topRow = max 0 (min (maxTopRow f) (topRow f + n)) }
+
+
+-- |
+-- Put the first row of the given source line (from 1) at the top of the screen,
+-- as far as 'maxTopRow' allows. Line numbers past the end go to the end of the text.
+jumpToLine :: Int -> File -> File
+jumpToLine n f = scrollBy 0 f { topRow = length $ takeWhile ((< n) . rowLine) (rows f) }
+
+
+-- |
+-- Show the last screen of the text.
+jumpToEnd :: File -> File
+jumpToEnd f = f { topRow = maxTopRow f }
 
 
 -- |
@@ -353,6 +368,10 @@ keysText = unlines
     , "             next line"
     , "  k, up arrow"
     , "             previous line"
+    , "  gg         first line"
+    , "  G          last line"
+    , "  <N>G, <N>gg"
+    , "             line N"
     , "  h          show this help"
     , "  q          close the current screen (help or file)"
     , "  Ctrl-D     quit hcat"
@@ -384,8 +403,58 @@ versionText = "hcat " ++ showVersion Paths_hcat.version
 -- The commands supported by the pager.
 -- Cancel closes the current file, Quit ends the pager.
 data ContinueCancel
-    = Help | PreviousPage | NextPage | PreviousLine | NextLine | Cancel | Quit
+    = Help | PreviousPage | NextPage | PreviousLine | NextLine
+    | GoToLine Int    -- ^ show the source line with this number (from 1) at the top
+    | GoToEnd         -- ^ show the last screen
+    | Cancel | Quit
     deriving (Eq, Show)
+
+
+-- |
+-- The keys typed so far of a command that takes more than one key:
+-- a count (the digits before G or gg) and a first g.
+data PendingKeys = PendingKeys {
+    pendingCount :: Maybe Int,
+    pendingG     :: Bool
+} deriving (Eq, Show)
+
+
+-- |
+-- No keys pending.
+noPendingKeys :: PendingKeys
+noPendingKeys = PendingKeys Nothing False
+
+
+-- |
+-- Decode a key, given the keys typed before it (vi style):
+-- either a command, or the keys still pending (Left).
+-- A count only applies to G and gg; other keys drop it.
+-- A g followed by a key other than g is dropped, and that key is decoded on its own.
+-- Keys without a command drop the pending keys.
+decodeKey :: PendingKeys -> Char -> Either PendingKeys ContinueCancel
+decodeKey pending c
+    | c == 'g' && pendingG pending = Right (GoToLine (fromMaybe 1 count))
+    | c == 'g' = Left pending { pendingG = True }
+    | pendingG pending = decodeKey noPendingKeys c
+    | c == 'G' = Right (maybe GoToEnd GoToLine count)
+    | Char.isDigit c && (c /= '0' || isJust count) =
+        Left pending { pendingCount = Just (addDigit (fromMaybe 0 count)) }
+    | otherwise = maybe (Left noPendingKeys) Right (lookup c singleKeys)
+    where
+        count = pendingCount pending
+        -- capped so that the count cannot overflow
+        addDigit n = min 1000000000 n * 10 + Char.digitToInt c
+        singleKeys =
+            [ ('h', Help)
+            , (' ', NextPage)
+            , ('n', NextPage)
+            , ('p', PreviousPage)
+            , ('j', NextLine)
+            , ('\n', NextLine)
+            , ('k', PreviousLine)
+            , ('q', Cancel)
+            , ('\EOT', Quit)  -- Ctrl-D; arrives as a plain character in unbuffered mode
+            ]
 
 
 -- | Clear terminal.
@@ -409,27 +478,20 @@ resetVideo = "\^[[0m"
 -- Get keys and map to commands.
 -- Expects stdin to be unbuffered and without echo, see 'withRawInput'.
 -- At the end of the input the pager quits.
+-- Commands of several keys (G and gg with a count) are decoded by 'decodeKey'.
 getContinue :: IO ContinueCancel
-getContinue = do
-    eof <- hIsEOF stdin
-    if eof then return Quit else readCommand
+getContinue = readKeys noPendingKeys
     where
-      readCommand = do
-        c <- hGetChar stdin
-        case c of
-          'h' -> return Help
-          ' ' -> return NextPage
-          'n' -> return NextPage
-          'p' -> return PreviousPage
-          'j' -> return NextLine
-          '\n' -> return NextLine
-          'k' -> return PreviousLine
-          'q' -> return Cancel
-          '\EOT' -> return Quit  -- Ctrl-D; arrives as a plain character in unbuffered mode
-          '\ESC' -> readEscape
-          _   -> getContinue
+      readKeys pending = do
+        eof <- hIsEOF stdin
+        if eof then return Quit else do
+          c <- hGetChar stdin
+          if c == '\ESC'
+            then readEscape
+            else either readKeys return (decodeKey pending c)
       -- Arrow keys send ESC [ A or ESC O A (up) and ESC [ B or ESC O B (down).
       -- A lone ESC, or one followed by another sequence, is ignored.
+      -- ESC drops the pending keys.
       readEscape = do
         sequenceFollows <- hWaitForInput stdin 50
         if not sequenceFollows then getContinue else do
@@ -495,11 +557,14 @@ showPages events stack = do
                     NextPage     -> scroll pageSize
                     PreviousLine -> scroll (-1)
                     NextLine     -> scroll 1
+                    GoToLine n   -> move (jumpToLine n)
+                    GoToEnd      -> move jumpToEnd
                     Cancel  -> maybe (return ()) continue (dropFile stack)
                     Quit    -> return ()
-            -- scroll, or beep if already at the first or last row
-            scroll n =
-                let moved = scrollTop n stack
+            scroll n = move (scrollBy n)
+            -- move the top-level file, or beep if that changes nothing
+            move g =
+                let moved = modifyTop g stack
                 in if topRow (topFile moved) == topRow current
                     then beep >> continue stack
                     else continue moved
@@ -651,21 +716,36 @@ renderScreen f =
 
 -- |
 -- Determine the size of the terminal with the tool "tput" on macOS and Linux.
--- On other systems a 25 x 80 terminal is assumed.
+-- On other systems, or when tput cannot tell (e.g. without $TERM),
+-- a 25 x 80 terminal is assumed.
 getTerminalSize :: IO ScreenDimensions
 getTerminalSize =
     case System.Info.os of
         "darwin" -> tputScreenDimensions
         "linux"  -> tputScreenDimensions
-        _other   -> pure $ ScreenDimensions 25 80
+        _other   -> pure fallback
     where
+        fallback = ScreenDimensions 25 80
+        -- Without $TERM tput fails (with a message on stderr), so it is not asked.
         tputScreenDimensions :: IO ScreenDimensions
         tputScreenDimensions = do
-            rowsOutput <- Process.readProcess "tput" ["lines"] ""
-            colsOutput <- Process.readProcess "tput" ["cols"] ""
-            let rows = read $ init rowsOutput
-                cols = read $ init colsOutput
-            return $ ScreenDimensions rows cols
+            term <- Env.lookupEnv "TERM"
+            case term of
+                Just t | not (null t) ->
+                    ScreenDimensions
+                        <$> tputValue "lines" (screenRows fallback)
+                        <*> tputValue "cols" (screenColumns fallback)
+                _ -> pure fallback
+        -- The value tput reports, or the default if tput is missing, fails
+        -- or reports no positive number.
+        -- stderr stays the terminal: tput reads the size from it.
+        tputValue :: String -> Int -> IO Int
+        tputValue capability def = do
+            result <- Exception.try (Process.readProcess "tput" [capability] "")
+                :: IO (Either Exception.IOException String)
+            return $ case result of
+                Right out | Just n <- readMaybe out, n > 0 -> n
+                _                                         -> def
 
 
 -- |
